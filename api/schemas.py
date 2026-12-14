@@ -200,11 +200,11 @@ class Summary(BaseModel):
     )
     product_genuineness_score: Optional[float] = Field(
         default=None,
-        description="Product genuineness score from 0 to 100.",
+        description="Heuristic 0-100 composite score of observed review reliability (not a probability of product authenticity); None when unavailable.",
     )
     product_genuineness_label: Optional[str] = Field(
         default=None,
-        description="Categorical genuineness grade: 'Likely Genuine', 'Moderate / Mixed', or 'Potentially Deceptive / Risky'.",
+        description="Categorical genuineness grade: 'Likely Genuine', 'Moderate / Mixed', 'Potentially Deceptive / Risky', or 'Unavailable'.",
     )
     media_review_count: Optional[int] = Field(
         default=0,
@@ -242,6 +242,10 @@ class Summary(BaseModel):
     metadata_summary: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Supporting metadata summary and provenance (media, verified_purchase, seller).",
+    )
+    product_score_breakdown: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Multi-factor heuristic scoring breakdown including component values, weights, coverage, caps, sample_size, and scoring_version.",
     )
 
 

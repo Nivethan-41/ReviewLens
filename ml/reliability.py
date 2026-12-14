@@ -50,6 +50,7 @@ from ml.config import (
     VERIFIED_PURCHASE_PROB_MULTIPLIER,
 )
 from ml.preprocess import clean_text
+from ml.scoring import compute_product_genuineness_score
 
 logger = logging.getLogger(__name__)
 
@@ -1081,12 +1082,26 @@ def compute_reliability(
     volume_risk = _compute_volume_risk(total)
 
     if total == 0:
+        empty_rating_sig = analyze_rating_distribution([])
+        empty_burst_sig = analyze_review_bursts([])
+        empty_promo_sig = analyze_repeated_promotional_wording([])
+        empty_spec_sig = analyze_review_specificity([])
+        empty_score_breakdown = compute_product_genuineness_score(
+            model_authenticity_score=None,
+            sample_size=0,
+            near_duplicate_score=None,
+            specificity_signal=empty_spec_sig,
+            rating_distribution_signal=empty_rating_sig,
+            review_bursts_signal=empty_burst_sig,
+            rating_coverage_pct=0.0,
+            date_coverage_pct=0.0,
+        )
         return {
             "reliability_score": 0,
             "reliability_label": "Not enough data",
             "insights": ["No reviews provided to evaluate reliability."],
-            "product_genuineness_score": 0.0,
-            "product_genuineness_label": "Potentially Deceptive / Risky",
+            "product_genuineness_score": empty_score_breakdown["score"],
+            "product_genuineness_label": empty_score_breakdown["label"],
             "media_review_count": 0,
             "media_review_pct": 0.0,
             "volume_risk": volume_risk,
@@ -1095,12 +1110,13 @@ def compute_reliability(
             "near_duplicate_groups": [],
             "near_duplicate_matches": [],
             "signals": {
-                "rating_distribution": analyze_rating_distribution([]),
-                "review_bursts": analyze_review_bursts([]),
-                "repeated_promotional_wording": analyze_repeated_promotional_wording([]),
-                "review_specificity": analyze_review_specificity([]),
+                "rating_distribution": empty_rating_sig,
+                "review_bursts": empty_burst_sig,
+                "repeated_promotional_wording": empty_promo_sig,
+                "review_specificity": empty_spec_sig,
             },
             "metadata_summary": summarize_supporting_metadata([], seller_info=seller_info),
+            "product_score_breakdown": empty_score_breakdown,
         }
 
     texts = [str(r.get("text", "")) for r in unique_reviews]
@@ -1229,20 +1245,33 @@ def compute_reliability(
 
     media_review_pct = round((media_review_count / float(total)) * 100.0, 1)
 
-    # Product Genuineness Score (0-100)
+    # Product Genuineness Score (0-100 multi-factor heuristic composite)
     total_weights = sum(review_weights)
-    if total_weights > 0:
-        weighted_gen = sum(w * g for w, g in zip(review_weights, review_genuineness_scores)) / total_weights
-        product_genuineness_score = round(float(np.clip(weighted_gen * 100.0, 0.0, 100.0)), 1)
-    else:
-        product_genuineness_score = 0.0
-
-    if product_genuineness_score >= 70.0:
-        product_genuineness_label = "Likely Genuine"
-    elif product_genuineness_score >= 40.0:
-        product_genuineness_label = "Moderate / Mixed"
-    else:
-        product_genuineness_label = "Potentially Deceptive / Risky"
+    weighted_gen = (
+        sum(w * g for w, g in zip(review_weights, review_genuineness_scores)) / total_weights
+        if total_weights > 0
+        else None
+    )
+    rating_coverage_pct = round(
+        (rating_sig["evidence"].get("sample_size", 0) / float(total)) * 100.0,
+        1,
+    )
+    date_coverage_pct = round(
+        (burst_sig["evidence"].get("sample_size", 0) / float(total)) * 100.0,
+        1,
+    )
+    product_score_breakdown = compute_product_genuineness_score(
+        model_authenticity_score=weighted_gen,
+        sample_size=total,
+        near_duplicate_score=score_near_dup,
+        specificity_signal=spec_sig,
+        rating_distribution_signal=rating_sig,
+        review_bursts_signal=burst_sig,
+        rating_coverage_pct=rating_coverage_pct,
+        date_coverage_pct=date_coverage_pct,
+    )
+    product_genuineness_score = product_score_breakdown["score"]
+    product_genuineness_label = product_score_breakdown["label"]
 
     # Volume Risk Warning
     if volume_risk["warning"] and volume_risk["warning"] not in all_insights:
@@ -1279,7 +1308,7 @@ def compute_reliability(
         if seller_confidence < 60.0:
             has_high_praise = (
                 (avg_rating is not None and avg_rating >= 4.0)
-                or product_genuineness_score >= 70.0
+                or (product_genuineness_score is not None and product_genuineness_score >= 70.0)
             )
             if has_high_praise:
                 seller_stars = f"{seller_confidence / 20.0:.1f}"
@@ -1310,4 +1339,5 @@ def compute_reliability(
             "review_specificity": spec_sig,
         },
         "metadata_summary": metadata_summary,
+        "product_score_breakdown": product_score_breakdown,
     }

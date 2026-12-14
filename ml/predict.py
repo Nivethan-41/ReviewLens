@@ -261,6 +261,7 @@ class ModelService:
                     "near_duplicate_matches": reliability["near_duplicate_matches"],
                     "signals": reliability["signals"],
                     "metadata_summary": reliability["metadata_summary"],
+                    "product_score_breakdown": reliability["product_score_breakdown"],
                 },
             }
 
@@ -376,6 +377,7 @@ class ModelService:
             "near_duplicate_matches": reliability["near_duplicate_matches"],
             "signals": reliability["signals"],
             "metadata_summary": reliability["metadata_summary"],
+            "product_score_breakdown": reliability["product_score_breakdown"],
         }
 
         if sort_for_inspection:

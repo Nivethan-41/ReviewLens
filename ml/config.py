@@ -98,6 +98,18 @@ VERIFIED_PURCHASE_PROB_MULTIPLIER: float = 0.90
 METADATA_MIN_COMBINED_PROB_MULTIPLIER: float = 0.70
 MEDIA_REVIEW_WEIGHT: float = 1.5
 
+# Product Genuineness Multi-Factor Heuristic Scoring (provisional weights; sum = 1.0)
+SCORING_VERSION: str = "1.0.0-provisional"
+PRODUCT_SCORE_MIN_REVIEWS: int = 3
+PRODUCT_SCORE_LOW_SAMPLE_CAP: float = 75.0
+PRODUCT_SCORE_WEIGHTS: dict[str, float] = {
+    "model_authenticity": 0.55,
+    "near_duplicate_independence": 0.15,
+    "review_specificity": 0.12,
+    "rating_distribution": 0.10,
+    "review_bursts": 0.08,
+}
+
 # API and CORS Configuration
 API_HOST: str = "127.0.0.1"
 API_PORT: int = 8000

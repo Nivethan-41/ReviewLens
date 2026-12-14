@@ -26,6 +26,7 @@ from ml.config import (
     UNCERTAIN_UPPER,
 )
 from ml.explain import (
+    check_feature_attribution_support,
     classify_probability,
     classify_with_uncertainty,
     explain_review,
@@ -186,6 +187,7 @@ class ModelService:
         threshold_upper: float = UNCERTAIN_UPPER,
         min_words: int = MIN_WORDS_FOR_CONFIDENT_PREDICTION,
         min_chars: int = MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+        available_total: Optional[int] = None,
     ) -> dict[str, Any]:
         """Analyze a collection of reviews and produce prediction results with summary.
 
@@ -240,11 +242,19 @@ class ModelService:
             )
 
         if not reviews:
-            reliability = compute_reliability([], [], seller_info=seller_info)
+            reliability = compute_reliability(
+                [],
+                [],
+                seller_info=seller_info,
+                available_total=available_total,
+            )
             return {
                 "results": [],
                 "summary": {
                     "total": 0,
+                    "analyzed_count": reliability["analyzed_count"],
+                    "excluded_count": reliability["excluded_count"],
+                    "available_total": reliability["available_total"],
                     "suspicious_count": 0,
                     "suspicious_pct": 0.0,
                     "reliability_score": reliability["reliability_score"],
@@ -262,6 +272,7 @@ class ModelService:
                     "signals": reliability["signals"],
                     "metadata_summary": reliability["metadata_summary"],
                     "product_score_breakdown": reliability["product_score_breakdown"],
+                    "summary_explanations": reliability["summary_explanations"],
                 },
             }
 
@@ -305,6 +316,9 @@ class ModelService:
                 probs = None
                 raw_preds = self.pipeline.predict(texts)
 
+        attr_supported = check_feature_attribution_support(self.pipeline)
+        feature_attribution_status = "available" if attr_supported else "unavailable"
+
         results: list[dict[str, Any]] = []
         for idx, cleaned_item in enumerate(cleaned_reviews):
             p_deceptive: Optional[float] = None
@@ -339,7 +353,16 @@ class ModelService:
                     precomputed_cls=cls_info,
                 )
 
-            reasons = [{"type": reas["type"], "text": reas["text"]} for reas in raw_reasons]
+            reasons = [
+                {
+                    "type": reas["type"],
+                    "text": reas["text"],
+                    "reason_code": reas.get("reason_code"),
+                    "evidence_source": reas.get("evidence_source"),
+                    "attribution_available": reas.get("attribution_available"),
+                }
+                for reas in raw_reasons
+            ]
 
             results.append({
                 "id": cleaned_item["id"],
@@ -349,18 +372,32 @@ class ModelService:
                 "uncertainty_reason": cls_info["uncertainty_reason"],
                 "calibration_status": cls_info["calibration_status"],
                 "model_version": cls_info["model_version"],
+                "feature_attribution_status": feature_attribution_status,
                 "reasons": reasons,
             })
 
-        unique_results = [res for res, is_art in zip(results, artifact_flags) if not is_art]
-        total = len(unique_results)
-        suspicious_count = sum(1 for res in unique_results if res["label"] == "suspicious")
+        reliability = compute_reliability(
+            cleaned_reviews,
+            results,
+            seller_info=seller_info,
+            available_total=available_total,
+        )
+        usable_results = [
+            res
+            for res, item, is_art in zip(results, cleaned_reviews, artifact_flags)
+            if not is_art
+            and not bool(item.get("is_invalid", False))
+            and res.get("uncertainty_reason") != "empty_or_invalid_text"
+        ]
+        total = reliability["analyzed_count"]
+        suspicious_count = sum(1 for res in usable_results if res["label"] == "suspicious")
         suspicious_pct = round((suspicious_count / float(total)) * 100.0, 1) if total > 0 else 0.0
-
-        reliability = compute_reliability(cleaned_reviews, results, seller_info=seller_info)
 
         summary = {
             "total": total,
+            "analyzed_count": reliability["analyzed_count"],
+            "excluded_count": reliability["excluded_count"],
+            "available_total": reliability["available_total"],
             "suspicious_count": suspicious_count,
             "suspicious_pct": suspicious_pct,
             "reliability_score": reliability["reliability_score"],
@@ -378,6 +415,7 @@ class ModelService:
             "signals": reliability["signals"],
             "metadata_summary": reliability["metadata_summary"],
             "product_score_breakdown": reliability["product_score_breakdown"],
+            "summary_explanations": reliability["summary_explanations"],
         }
 
         if sort_for_inspection:

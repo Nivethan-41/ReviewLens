@@ -521,6 +521,9 @@ def _extract_language_reason(
 
     return {
         "type": "language",
+        "reason_code": "MODEL_DECEPTIVE_PHRASES" if predicted_class == 1 else "MODEL_GENUINE_PHRASES",
+        "evidence_source": "model_attribution",
+        "attribution_available": True,
         "text": sentence,
         "weight": round(float(total_weight), 4),
     }
@@ -570,6 +573,8 @@ def _extract_style_reasons(
         weight = min(20.0, max(z_excl_cnt, z_excl_rat))
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_EXCLAMATION_SPIKE",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually many exclamation marks",
             "weight": round(float(weight), 4),
         })
@@ -583,6 +588,8 @@ def _extract_style_reasons(
             weight = min(20.0, abs(z_words))
             reasons.append({
                 "type": "style",
+                "reason_code": "STYLE_SHORT_GENERIC",
+                "evidence_source": "observed_style_heuristic",
                 "text": "Very short and generic",
                 "weight": round(float(weight), 4),
             })
@@ -597,6 +604,8 @@ def _extract_style_reasons(
                 weight = min(20.0, abs(min(z_digits, z_fp)))
                 reasons.append({
                     "type": "style",
+                    "reason_code": "STYLE_LOW_SPECIFICITY",
+                    "evidence_source": "observed_style_heuristic",
                     "text": "Almost no specific details (numbers or first-person experience)",
                     "weight": round(float(weight), 4),
                 })
@@ -606,6 +615,8 @@ def _extract_style_reasons(
     if val_map.get("superlative_count", 0.0) >= 2.0 and z_super > 1.5:
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_SUPERLATIVE_SPIKE",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually high number of superlatives and extreme praise words",
             "weight": round(float(min(20.0, z_super)), 4),
         })
@@ -615,6 +626,8 @@ def _extract_style_reasons(
     if val_map.get("uppercase_word_ratio", 0.0) > 0.15 and z_upper > 1.5:
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_ALL_CAPS",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually high proportion of ALL-CAPS words",
             "weight": round(float(min(20.0, z_upper)), 4),
         })
@@ -624,6 +637,8 @@ def _extract_style_reasons(
     if val_map.get("repeated_word_ratio", 0.0) > 0.25 and z_rep > 1.5:
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_REPEATED_WORDS",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually high proportion of repeated words",
             "weight": round(float(min(20.0, z_rep)), 4),
         })
@@ -633,6 +648,8 @@ def _extract_style_reasons(
     if val_map.get("second_person_ratio", 0.0) > 0.05 and z_sp > 1.5:
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_SECOND_PERSON",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually frequent direct address to reader ('you', 'your')",
             "weight": round(float(z_sp), 4),
         })
@@ -642,11 +659,36 @@ def _extract_style_reasons(
     if val_map.get("question_mark_ratio", 0.0) > 0.02 and z_qm > 1.5:
         reasons.append({
             "type": "style",
+            "reason_code": "STYLE_QUESTION_MARKS",
+            "evidence_source": "observed_style_heuristic",
             "text": "Unusually high number of question marks",
             "weight": round(float(z_qm), 4),
         })
 
     return reasons
+
+
+def check_feature_attribution_support(model_bundle: Any) -> bool:
+    """Return True when linear or surrogate feature attribution is available for the model."""
+    pipeline = None
+    surrogate_model = None
+    if isinstance(model_bundle, dict):
+        pipeline = model_bundle.get("pipeline", model_bundle.get("model"))
+        surrogate_model = model_bundle.get("surrogate_model")
+    elif hasattr(model_bundle, "predict") or hasattr(model_bundle, "predict_proba"):
+        pipeline = model_bundle
+        surrogate_model = getattr(model_bundle, "surrogate_model_", None)
+
+    if pipeline is None:
+        return False
+    named_steps = getattr(pipeline, "named_steps", None)
+    if not isinstance(named_steps, dict) or named_steps.get("features") is None:
+        return False
+    try:
+        get_linear_coefficients(pipeline, surrogate_model=surrogate_model)
+        return True
+    except Exception:
+        return False
 
 
 def explain_review(
@@ -720,6 +762,9 @@ def explain_review(
     if not isinstance(text, str) or not text.strip() or not _ALPHA_WORD_RE.findall(text):
         return [{
             "type": "pattern",
+            "reason_code": "UNCERTAIN_EMPTY_OR_INVALID",
+            "evidence_source": "uncertainty_gate",
+            "attribution_available": False,
             "text": "Review text is empty or contains insufficient words for reliable analysis",
             "weight": 0.0,
         }]
@@ -748,18 +793,22 @@ def explain_review(
     predicted_class = 1 if cls_info["predicted_class"] in ("deceptive", "suspicious") else 0
 
     reasons: list[dict[str, Any]] = []
+    attribution_supported = False
 
     # 3. Extract language reasons
     try:
-        coef, _ = get_linear_coefficients(pipeline, surrogate_model=surrogate_model)
-        lang_reason = _extract_language_reason(
-            text=text,
-            pipeline=pipeline,
-            coef=coef,
-            predicted_class=predicted_class,
-        )
-        if lang_reason is not None:
-            reasons.append(lang_reason)
+        named_steps = getattr(pipeline, "named_steps", None)
+        if isinstance(named_steps, dict) and named_steps.get("features") is not None:
+            coef, _ = get_linear_coefficients(pipeline, surrogate_model=surrogate_model)
+            attribution_supported = True
+            lang_reason = _extract_language_reason(
+                text=text,
+                pipeline=pipeline,
+                coef=coef,
+                predicted_class=predicted_class,
+            )
+            if lang_reason is not None:
+                reasons.append(lang_reason)
     except Exception as e:
         logger.debug("Could not extract language reason: %s", e)
 
@@ -783,50 +832,95 @@ def explain_review(
         text_val = text_val.replace("tfidf__", "")
         sanitized_reasons.append({
             "type": r["type"],
+            "reason_code": r.get("reason_code", f"{r['type'].upper()}_SIGNAL"),
+            "evidence_source": r.get("evidence_source", "observed_signal"),
+            "attribution_available": r.get("attribution_available"),
             "text": text_val,
             "weight": round(float(r["weight"]), 4),
         })
 
-    # 6. Fallback if no specific reasons triggered
-    if not sanitized_reasons:
+    if not attribution_supported and sanitized_reasons and len(sanitized_reasons) < top_k:
+        sanitized_reasons.append({
+            "type": "pattern",
+            "reason_code": "MODEL_ATTRIBUTION_UNAVAILABLE",
+            "evidence_source": "model_attribution",
+            "attribution_available": False,
+            "text": "Model feature attribution is unavailable for this estimator; showing observed text/style signals.",
+            "weight": 0.0,
+        })
+
+    # 6. Always surface uncertainty reason when gated as 'uncertain', or fallback if empty
+    if label == "uncertain":
         uncertainty_reason = cls_info.get("uncertainty_reason")
-        if label == "uncertain":
-            uncertain_messages = {
-                "short_text": "Review is too short for confident classification",
-                "out_of_domain_text": "Review uses unfamiliar vocabulary outside training domain",
-                "calibration_unavailable": "Model probability calibration is unavailable",
-                "empty_or_invalid_text": "Review text is empty or contains insufficient words for reliable analysis",
-                "borderline_probability": "Review displays mixed signals with borderline deceptive probability",
-            }
-            sanitized_reasons.append({
+        uncertain_messages = {
+            "short_text": ("UNCERTAIN_SHORT_TEXT", "Review is too short for confident classification"),
+            "out_of_domain_text": ("UNCERTAIN_OOD_TEXT", "Review uses unfamiliar vocabulary outside training domain"),
+            "calibration_unavailable": ("UNCERTAIN_CALIBRATION_UNAVAILABLE", "Model probability calibration is unavailable"),
+            "empty_or_invalid_text": ("UNCERTAIN_EMPTY_OR_INVALID", "Review text is empty or contains insufficient words for reliable analysis"),
+            "borderline_probability": ("UNCERTAIN_BORDERLINE", "Review displays mixed signals with borderline deceptive probability"),
+        }
+        u_code, u_text = uncertain_messages.get(
+            uncertainty_reason or "",
+            ("UNCERTAIN_BORDERLINE", "Review displays mixed signals with borderline deceptive probability"),
+        )
+        if not attribution_supported and "attribution" not in u_text.lower():
+            u_text = f"{u_text} (model feature attribution unavailable)"
+        if not any(r.get("reason_code") == u_code for r in sanitized_reasons):
+            sanitized_reasons.insert(0, {
                 "type": "pattern",
-                "text": uncertain_messages.get(
-                    uncertainty_reason or "",
-                    "Review displays mixed signals with borderline deceptive probability",
-                ),
-                "weight": round(float(confidence), 4),
+                "reason_code": u_code,
+                "evidence_source": "uncertainty_gate",
+                "attribution_available": attribution_supported,
+                "text": u_text,
+                "weight": round(max(1.0, float(confidence)), 4),
             })
-        elif predicted_class == 0 or label == "genuine":
+
+    if not sanitized_reasons:
+        if predicted_class == 0 or label == "genuine":
             sanitized_reasons.append({
                 "type": "pattern",
+                "reason_code": (
+                    "MODEL_NO_STRONG_SIGNALS"
+                    if attribution_supported
+                    else "MODEL_ATTRIBUTION_UNAVAILABLE_NO_SIGNALS"
+                ),
+                "evidence_source": "model_attribution",
+                "attribution_available": attribution_supported,
                 "text": "No strong deceptive signals found",
                 "weight": 0.0,
             })
         else:
             sanitized_reasons.append({
                 "type": "pattern",
-                "text": "Overall text patterns align with deceptive review characteristics",
+                "reason_code": (
+                    "MODEL_OVERALL_DECEPTIVE_PATTERN"
+                    if attribution_supported
+                    else "MODEL_ATTRIBUTION_UNAVAILABLE"
+                ),
+                "evidence_source": "model_attribution",
+                "attribution_available": attribution_supported,
+                "text": (
+                    "Overall text patterns align with deceptive review characteristics"
+                    if attribution_supported
+                    else "Model feature attribution is unavailable; overall pattern score aligns with deceptive characteristics"
+                ),
                 "weight": round(float(confidence), 4),
             })
 
-    # Sort descending by weight
-    sanitized_reasons.sort(key=lambda r: abs(r["weight"]), reverse=True)
+    # Sort descending by weight while keeping uncertainty gate reason prominent
+    sanitized_reasons.sort(
+        key=lambda r: (1 if r.get("evidence_source") == "uncertainty_gate" else 0, abs(r["weight"])),
+        reverse=True,
+    )
     final_reasons = sanitized_reasons[:top_k]
 
     # If has_images or has_video is explicitly True on a genuine review, append a weak media reason
     if (has_images is True or has_video is True) and (label == "genuine" or predicted_class == 0):
         media_reason = {
             "type": "media",
+            "reason_code": "METADATA_MEDIA_ATTACHED",
+            "evidence_source": "observed_metadata",
+            "attribution_available": None,
             "text": "Customer photo/video attached (higher credibility signal)",
             "weight": round(float(confidence), 4),
         }
@@ -839,6 +933,9 @@ def explain_review(
         if not any(r.get("text") == vp_text for r in final_reasons):
             final_reasons.append({
                 "type": "pattern",
+                "reason_code": "METADATA_VERIFIED_PURCHASE",
+                "evidence_source": "observed_metadata",
+                "attribution_available": None,
                 "text": vp_text,
                 "weight": round(float(confidence) * 0.25, 4),
             })
@@ -900,6 +997,7 @@ def explain_prediction(
         verified_purchase=verified_purchase,
     )
 
+    attr_available = check_feature_attribution_support(model_bundle)
     return {
         "label": cls_info["label"],
         "predicted_class": cls_info["predicted_class"],
@@ -908,6 +1006,7 @@ def explain_prediction(
         "uncertainty_reason": cls_info["uncertainty_reason"],
         "calibration_status": cls_info["calibration_status"],
         "model_version": cls_info["model_version"],
+        "feature_attribution_status": "available" if attr_available else "unavailable",
         "reasons": reasons,
     }
 

@@ -166,7 +166,11 @@ def analyze_reviews(payload: AnalyzeRequest, request: Request) -> AnalyzeRespons
             }
             for rev in payload.reviews
         ]
-        result = service.analyze(raw_reviews, seller_info=getattr(payload, "seller_info", None))
+        result = service.analyze(
+            raw_reviews,
+            seller_info=getattr(payload, "seller_info", None),
+            available_total=getattr(payload, "available_total", None),
+        )
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY

@@ -866,7 +866,7 @@ function extractAmazonReviews(seenElements = new Set()) {
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
       const indicators = extractIndicatorsFromContainer(card, "platform");
-      reviews.push({
+      const item = {
         id: normalizeReviewId(card.id || card.getAttribute("data-review-id"), "amz", idx),
         text,
         rating: meta.rating,
@@ -874,7 +874,9 @@ function extractAmazonReviews(seenElements = new Set()) {
         has_images: indicators.has_images,
         has_video: indicators.has_video,
         verified_purchase: indicators.verified_purchase,
-      });
+      };
+      registerReviewDomElement(item.id, card, text);
+      reviews.push(item);
     }
   });
   return reviews;
@@ -904,7 +906,7 @@ function extractFlipkartReviews(seenElements = new Set()) {
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(fullContainer);
       const indicators = extractIndicatorsFromContainer(fullContainer, "platform");
-      reviews.push({
+      const item = {
         id: normalizeReviewId(card.id || fullContainer.id, "fk", idx),
         text,
         rating: meta.rating,
@@ -912,7 +914,9 @@ function extractFlipkartReviews(seenElements = new Set()) {
         has_images: indicators.has_images,
         has_video: indicators.has_video,
         verified_purchase: indicators.verified_purchase,
-      });
+      };
+      registerReviewDomElement(item.id, fullContainer, text);
+      reviews.push(item);
     }
   });
   return reviews;
@@ -937,7 +941,7 @@ function extractMeeshoReviews(seenElements = new Set()) {
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
       const indicators = extractIndicatorsFromContainer(card, "platform");
-      reviews.push({
+      const item = {
         id: normalizeReviewId(card.id, "msh", idx),
         text,
         rating: meta.rating,
@@ -945,7 +949,9 @@ function extractMeeshoReviews(seenElements = new Set()) {
         has_images: indicators.has_images,
         has_video: indicators.has_video,
         verified_purchase: indicators.verified_purchase,
-      });
+      };
+      registerReviewDomElement(item.id, card, text);
+      reviews.push(item);
     }
   });
   return reviews;
@@ -974,7 +980,7 @@ function extractFromGenericSelectors(seenElements = new Set()) {
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
       const indicators = extractIndicatorsFromContainer(card, "generic");
-      reviews.push({
+      const item = {
         id: normalizeReviewId(card.id, "gen", idx),
         text,
         rating: meta.rating,
@@ -982,7 +988,9 @@ function extractFromGenericSelectors(seenElements = new Set()) {
         has_images: indicators.has_images,
         has_video: indicators.has_video,
         verified_purchase: indicators.verified_purchase,
-      });
+      };
+      registerReviewDomElement(item.id, card, text);
+      reviews.push(item);
     }
   });
   return reviews;
@@ -1105,7 +1113,7 @@ function extractFromSchema(seenElements = new Set()) {
     if (text.length < 4) return;
 
     const indicators = extractIndicatorsFromContainer(card, "schema");
-    reviews.push({
+    const item = {
       id: normalizeReviewId(card.id, "r", idx),
       text,
       rating: meta.rating,
@@ -1113,7 +1121,9 @@ function extractFromSchema(seenElements = new Set()) {
       has_images: indicators.has_images,
       has_video: indicators.has_video,
       verified_purchase: indicators.verified_purchase,
-    });
+    };
+    registerReviewDomElement(item.id, card, text);
+    reviews.push(item);
   });
 
   return reviews;
@@ -1182,7 +1192,7 @@ function extractFromSemanticAttributes(seenElements = new Set()) {
     const text = sanitizeReviewText(el.textContent);
     if (text.length < 4 || text.length > 5000) return;
 
-    reviews.push({
+    const item = {
       id: normalizeReviewId((container && container.id) || el.id, "sem", idx),
       text,
       rating: meta.rating,
@@ -1190,7 +1200,9 @@ function extractFromSemanticAttributes(seenElements = new Set()) {
       has_images: indicators.has_images,
       has_video: indicators.has_video,
       verified_purchase: indicators.verified_purchase,
-    });
+    };
+    registerReviewDomElement(item.id, container || el, text);
+    reviews.push(item);
   });
 
   return reviews;
@@ -1248,7 +1260,7 @@ function extractFromRepeatedSiblings(seenElements = new Set()) {
 
         if (reviewText.length >= 4) {
           seenElements.add(child);
-          siblingMatches.push({
+          const item = {
             id: normalizeReviewId(child.id, "sib", i),
             text: reviewText,
             rating,
@@ -1256,7 +1268,9 @@ function extractFromRepeatedSiblings(seenElements = new Set()) {
             has_images: indicators.has_images,
             has_video: indicators.has_video,
             verified_purchase: indicators.verified_purchase,
-          });
+          };
+          registerReviewDomElement(item.id, child, reviewText);
+          siblingMatches.push(item);
         }
       }
     }
@@ -1368,6 +1382,98 @@ function extractReviews() {
 }
 
 /**
+ * Safely extract advertised total review count on the page when visibly present.
+ * Returns null when unknown rather than guessing.
+ */
+function extractAvailableTotalReviewCount(root = (typeof document !== "undefined" ? document : null)) {
+  if (!root || typeof root.querySelectorAll !== "function") {
+    return null;
+  }
+
+  const parseIntSafe = (raw) => {
+    if (raw === null || raw === undefined) return null;
+    const cleaned = String(raw).replace(/,/g, "").trim();
+    const m = cleaned.match(/(\d+)/);
+    if (!m) return null;
+    const num = Number.parseInt(m[1], 10);
+    return Number.isFinite(num) && num >= 0 ? num : null;
+  };
+
+  // 1. JSON-LD aggregateRating.reviewCount / ratingCount
+  try {
+    const scripts = root.querySelectorAll('script[type="application/ld+json"]');
+    for (const script of scripts) {
+      try {
+        const parsed = JSON.parse(script.textContent || "{}");
+        const stack = Array.isArray(parsed) ? [...parsed] : [parsed];
+        while (stack.length > 0) {
+          const item = stack.pop();
+          if (!item || typeof item !== "object") continue;
+          if (item.aggregateRating && typeof item.aggregateRating === "object") {
+            const agg = item.aggregateRating;
+            const rc = parseIntSafe(agg.reviewCount ?? agg.ratingCount);
+            if (rc !== null && rc > 0) return rc;
+          }
+          if (Array.isArray(item["@graph"])) {
+            stack.push(...item["@graph"]);
+          }
+        }
+      } catch (_) {
+        // Ignore invalid JSON-LD
+      }
+    }
+  } catch (_) {
+    // Ignore DOM query errors
+  }
+
+  // 2. Semantic microdata / explicit attributes
+  const attrSelectors = [
+    '[itemprop="reviewCount"]',
+    '[data-total-reviews]',
+  ];
+  for (const sel of attrSelectors) {
+    try {
+      const el = root.querySelector(sel);
+      if (!el) continue;
+      const val = el.getAttribute("content") || el.getAttribute("data-total-reviews") || el.textContent;
+      const num = parseIntSafe(val);
+      if (num !== null && num > 0) return num;
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  // 3. Site-specific visible count text (e.g. Amazon/Flipkart/Meesho)
+  const countSelectors = [
+    '[data-hook="cr-filter-info-review-rating-count"]',
+    "#acrCustomerReviewText",
+    "._2_R_DZ",
+    '[data-testid="review-count"]',
+  ];
+  for (const sel of countSelectors) {
+    try {
+      const el = root.querySelector(sel);
+      if (!el || !el.textContent) continue;
+      const txt = el.textContent.trim();
+      const reviewSpecific = txt.match(/(\d[\d,]*)\s+(?:customer\s+)?reviews?\b/i);
+      if (reviewSpecific) {
+        const num = parseIntSafe(reviewSpecific[1]);
+        if (num !== null && num > 0) return num;
+      }
+      const ratingMatch = txt.match(/(\d[\d,]*)\s+(?:global\s+)?ratings?\b/i);
+      if (ratingMatch) {
+        const num = parseIntSafe(ratingMatch[1]);
+        if (num !== null && num > 0) return num;
+      }
+    } catch (_) {
+      // Ignore
+    }
+  }
+
+  return null;
+}
+
+/**
  * Bounded MutationObserver wrapper around extractReviews() to capture lazy-loaded
  * visible reviews rendered shortly after injection without bypassing access gates.
  *
@@ -1439,13 +1545,509 @@ function extractReviewsWithObserver(options = {}) {
   });
 }
 
+// Registry & active state for opt-in non-destructive in-page highlighting (W5.4)
+const reviewDomRegistry = new Map();
+const highlightState = {
+  enabled: false,
+  expectedUrl: null,
+  results: [],
+  reviews: [],
+  observer: null,
+  debounceTimer: null,
+  maxEndTimer: null,
+  mutationCount: 0,
+  navHandler: null,
+};
+
+function registerReviewDomElement(id, element, text) {
+  if (!id || !element || !text) return;
+  reviewDomRegistry.set(String(id), {
+    element,
+    normText: cleanText(text).toLowerCase(),
+  });
+}
+
+function normalizePageUrlForHighlight(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+    if (parsed.protocol === "file:") {
+      return `file://${parsed.pathname}`;
+    }
+  } catch (_) {
+    return rawUrl.split(/[?#]/)[0];
+  }
+  return rawUrl.split(/[?#]/)[0];
+}
+
+function escapeAttrValue(val) {
+  return String(val).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function collectCandidateHighlightContainers() {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+    return [];
+  }
+  const combinedSelector = [
+    SELECTORS.amazon.reviewCard,
+    SELECTORS.flipkart.reviewCard,
+    SELECTORS.meesho.reviewCard,
+    SELECTORS.generic.reviewCard,
+    "[itemscope][itemtype*='Review']",
+    "[itemprop='review']",
+  ].join(", ");
+
+  const seen = new Set();
+  const nodes = [];
+  document.querySelectorAll(combinedSelector).forEach((el) => {
+    const target =
+      el.matches && el.matches("div.col._2wzgFH")
+        ? el.closest("div._27M-vq") || el
+        : el;
+    if (!target || seen.has(target) || !isElementVisible(target)) return;
+    seen.add(target);
+    nodes.push(target);
+  });
+  return nodes;
+}
+
+function isTextConsistentWithElement(element, expectedNormText) {
+  if (!element) return false;
+  if (!expectedNormText) return true;
+  const elNorm = cleanText(element.textContent || "").toLowerCase();
+  if (!elNorm) return false;
+  if (elNorm.includes(expectedNormText) || expectedNormText.includes(elNorm)) return true;
+  const prefix = expectedNormText.slice(0, Math.min(32, expectedNormText.length));
+  return prefix.length >= 12 && elNorm.includes(prefix);
+}
+
+/**
+ * Resolve a review result to its validated DOM element by stable ID or normalized text
+ * (never relies on array order alone).
+ */
+function findMatchingReviewDomElement(resultItem, rawReviewMeta, usedElements = new Set()) {
+  if (!resultItem || !resultItem.id || typeof document === "undefined") return null;
+  const reviewId = String(resultItem.id).trim();
+  const rawText = (rawReviewMeta && rawReviewMeta.text) || resultItem.text || "";
+  const expectedNormText = rawText ? cleanText(rawText).toLowerCase() : "";
+
+  // 1. Cached DOM reference from extraction verified as still connected + matching text
+  const registered = reviewDomRegistry.get(reviewId);
+  if (
+    registered &&
+    registered.element &&
+    !usedElements.has(registered.element) &&
+    registered.element.isConnected !== false &&
+    isElementVisible(registered.element) &&
+    isTextConsistentWithElement(registered.element, expectedNormText || registered.normText)
+  ) {
+    return registered.element;
+  }
+
+  // 2. Stable DOM element ID or data-review-id lookup validated against review text
+  if (typeof document.getElementById === "function") {
+    const byId = document.getElementById(reviewId);
+    if (byId && !usedElements.has(byId) && isElementVisible(byId) && isTextConsistentWithElement(byId, expectedNormText)) {
+      return byId;
+    }
+  }
+  if (typeof document.querySelector === "function") {
+    try {
+      const byAttr = document.querySelector(`[data-review-id="${escapeAttrValue(reviewId)}"]`);
+      if (
+        byAttr &&
+        !usedElements.has(byAttr) &&
+        isElementVisible(byAttr) &&
+        isTextConsistentWithElement(byAttr, expectedNormText)
+      ) {
+        return byAttr;
+      }
+    } catch (_) {
+      // Ignore selector syntax issues on unusual IDs
+    }
+  }
+
+  // 3. Fallback: match visible review container by normalized text equality / prefix overlap
+  if (expectedNormText.length >= 12) {
+    const candidates = collectCandidateHighlightContainers();
+    for (const candidate of candidates) {
+      if (usedElements.has(candidate)) continue;
+      if (isTextConsistentWithElement(candidate, expectedNormText)) {
+        return candidate;
+      }
+    }
+  }
+
+  return null;
+}
+
+function resolveSharedClassificationIndicator(rawLabel) {
+  if (typeof CONFIG !== "undefined" && typeof CONFIG.getClassificationIndicator === "function") {
+    return CONFIG.getClassificationIndicator(rawLabel);
+  }
+  if (typeof require === "function") {
+    try {
+      const cfg = require("./config.js");
+      if (cfg && typeof cfg.getClassificationIndicator === "function") {
+        return cfg.getClassificationIndicator(rawLabel);
+      }
+    } catch (_) {
+      // Fallback when bundled without CommonJS
+    }
+  }
+  const norm = typeof rawLabel === "string" ? rawLabel.trim().toLowerCase() : "";
+  if (norm === "suspicious" || norm === "deceptive" || norm === "fake") {
+    return {
+      key: "suspicious",
+      label: "Potentially Deceptive",
+      pageLabel: "Potentially deceptive pattern",
+      icon: "⚠",
+      pageOutlineClass: "reviewlens-highlighted-suspicious",
+      pageBadgeClass: "reviewlens-badge-suspicious",
+      ariaLabel: "Classification: Potentially deceptive text pattern (statistical estimate, not proof)",
+      colors: { bg: "#fee2e2", text: "#991b1b", border: "#fca5a5", accent: "#dc2626" },
+    };
+  }
+  if (norm === "genuine" || norm === "genuine-looking") {
+    return {
+      key: "genuine",
+      label: "Genuine-looking",
+      pageLabel: "Pattern appears typical",
+      icon: "✓",
+      pageOutlineClass: "reviewlens-highlighted-genuine",
+      pageBadgeClass: "reviewlens-badge-genuine",
+      ariaLabel: "Classification: Genuine-looking pattern estimate (not definitive proof)",
+      colors: { bg: "#dcfce7", text: "#14532d", border: "#86efac", accent: "#15803d" },
+    };
+  }
+  return {
+    key: "uncertain",
+    label: "Uncertain",
+    pageLabel: "Uncertain pattern",
+    icon: "?",
+    pageOutlineClass: "reviewlens-highlighted-uncertain",
+    pageBadgeClass: "reviewlens-badge-uncertain",
+    ariaLabel: "Classification: Uncertain due to mixed or limited signals (not proof)",
+    colors: { bg: "#fef3c7", text: "#78350f", border: "#fcd34d", accent: "#d97706" },
+  };
+}
+
+function ensureHighlightStylesheet() {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") return;
+  if (document.getElementById && document.getElementById("reviewlens-highlight-styles")) return;
+  const head = document.head || document.documentElement;
+  if (!head || typeof head.appendChild !== "function") return;
+  const style = document.createElement("style");
+  style.id = "reviewlens-highlight-styles";
+  style.textContent =
+    ".reviewlens-highlighted-suspicious { outline: 2px solid #dc2626 !important; outline-offset: 2px !important; border-radius: 6px !important; }\n" +
+    ".reviewlens-highlighted-uncertain { outline: 2px solid #d97706 !important; outline-offset: 2px !important; border-radius: 6px !important; }\n" +
+    ".reviewlens-highlighted-genuine { outline: 2px solid #15803d !important; outline-offset: 2px !important; border-radius: 6px !important; }\n" +
+    ".reviewlens-inline-badge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 6px; padding: 5px 8px; border-radius: 4px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 12px; line-height: 1.35; }\n" +
+    ".reviewlens-inline-badge:focus-visible { outline: 2px solid #0369a1; outline-offset: 2px; }\n" +
+    ".reviewlens-badge-suspicious { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-left: 3px solid #dc2626; }\n" +
+    ".reviewlens-badge-uncertain { background: #fef3c7; color: #78350f; border: 1px solid #fcd34d; border-left: 3px solid #d97706; }\n" +
+    ".reviewlens-badge-genuine { background: #dcfce7; color: #14532d; border: 1px solid #86efac; border-left: 3px solid #15803d; }\n" +
+    ".reviewlens-inline-badge-symbol { font-weight: 800; }\n" +
+    ".reviewlens-inline-badge-title { font-weight: 700; }\n" +
+    ".reviewlens-inline-badge-reason { opacity: 0.95; }";
+  head.appendChild(style);
+}
+
+/**
+ * Remove all ReviewLens DOM highlights, badges, styles, observers, and navigation listeners.
+ */
+function clearReviewHighlights() {
+  highlightState.enabled = false;
+  highlightState.expectedUrl = null;
+  highlightState.results = [];
+  highlightState.reviews = [];
+  highlightState.mutationCount = 0;
+
+  if (highlightState.debounceTimer) {
+    clearTimeout(highlightState.debounceTimer);
+    highlightState.debounceTimer = null;
+  }
+  if (highlightState.maxEndTimer) {
+    clearTimeout(highlightState.maxEndTimer);
+    highlightState.maxEndTimer = null;
+  }
+  if (highlightState.observer) {
+    try {
+      highlightState.observer.disconnect();
+    } catch (_) {
+      // Ignore disconnect errors
+    }
+    highlightState.observer = null;
+  }
+  if (highlightState.navHandler && typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+    try {
+      window.removeEventListener("popstate", highlightState.navHandler);
+      window.removeEventListener("hashchange", highlightState.navHandler);
+    } catch (_) {
+      // Ignore listener cleanup errors
+    }
+    highlightState.navHandler = null;
+  }
+
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+    return { success: true, cleared: true };
+  }
+
+  document.querySelectorAll('[data-reviewlens-badge="true"]').forEach((badge) => {
+    if (typeof badge.remove === "function") {
+      badge.remove();
+    } else if (badge.parentElement && typeof badge.parentElement.removeChild === "function") {
+      badge.parentElement.removeChild(badge);
+    }
+  });
+
+  document.querySelectorAll(".reviewlens-highlighted-suspicious, [data-reviewlens-id]").forEach((el) => {
+    if (el.classList && typeof el.classList.remove === "function") {
+      el.classList.remove("reviewlens-highlighted-suspicious");
+    }
+    if (typeof el.removeAttribute === "function") {
+      el.removeAttribute("data-reviewlens-id");
+    }
+  });
+
+  if (typeof document.getElementById === "function") {
+    const styleEl = document.getElementById("reviewlens-highlight-styles");
+    if (styleEl && typeof styleEl.remove === "function") {
+      styleEl.remove();
+    }
+  }
+
+  return { success: true, cleared: true };
+}
+
+function renderMatchedHighlights(results, rawReviews) {
+  if (typeof document === "undefined" || !Array.isArray(results)) {
+    return { highlightedCount: 0, matchedIds: [] };
+  }
+
+  const rawById = new Map();
+  if (Array.isArray(rawReviews)) {
+    rawReviews.forEach((rev) => {
+      if (rev && rev.id) rawById.set(String(rev.id).trim(), rev);
+    });
+  }
+
+  const usedElements = new Set();
+  const matchedIds = [];
+
+  for (const res of results) {
+    if (!res) continue;
+    const indicator = resolveSharedClassificationIndicator(res.label);
+    if (indicator.key !== "suspicious") continue;
+    const revId = res.id ? String(res.id).trim() : "";
+    const rawMeta = revId ? rawById.get(revId) : null;
+    const targetEl = findMatchingReviewDomElement(res, rawMeta, usedElements);
+    if (!targetEl) continue;
+
+    usedElements.add(targetEl);
+    matchedIds.push(revId || `matched_${matchedIds.length}`);
+
+    if (targetEl.classList && typeof targetEl.classList.add === "function") {
+      targetEl.classList.add(indicator.pageOutlineClass);
+    }
+    if (typeof targetEl.setAttribute === "function" && revId) {
+      targetEl.setAttribute("data-reviewlens-id", revId);
+    }
+
+    // Prevent duplicate badges on re-renders or lazy-load observer updates
+    const existingBadge =
+      typeof targetEl.querySelector === "function"
+        ? targetEl.querySelector('[data-reviewlens-badge="true"]')
+        : null;
+    if (existingBadge) {
+      if (typeof existingBadge.remove === "function") existingBadge.remove();
+    }
+
+    if (typeof document.createElement === "function") {
+      const badge = document.createElement("aside");
+      badge.className = `reviewlens-inline-badge ${indicator.pageBadgeClass}`;
+      badge.setAttribute("data-reviewlens-badge", "true");
+      if (revId) badge.setAttribute("data-reviewlens-id", revId);
+      badge.setAttribute("role", "note");
+      badge.setAttribute("tabindex", "0");
+
+      const confPct =
+        res.confidence != null && !Number.isNaN(Number(res.confidence))
+          ? `${Math.round(Number(res.confidence) * 100)}%`
+          : "N/A";
+      const topReason =
+        Array.isArray(res.reasons) && res.reasons[0] && res.reasons[0].text
+          ? String(res.reasons[0].text)
+          : "Pattern indicator estimate (not proof).";
+
+      badge.setAttribute(
+        "aria-label",
+        `${indicator.ariaLabel} (${confPct} estimate): ${topReason}`
+      );
+
+      const symbolSpan = document.createElement("span");
+      symbolSpan.className = "reviewlens-inline-badge-symbol";
+      symbolSpan.setAttribute("aria-hidden", "true");
+      symbolSpan.textContent = indicator.icon;
+
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "reviewlens-inline-badge-title";
+      titleSpan.textContent = `ReviewLens: ${indicator.pageLabel} (${confPct} est.)`;
+
+      const reasonSpan = document.createElement("span");
+      reasonSpan.className = "reviewlens-inline-badge-reason";
+      reasonSpan.textContent = topReason;
+
+      badge.appendChild(symbolSpan);
+      badge.appendChild(titleSpan);
+      badge.appendChild(reasonSpan);
+
+      if (typeof targetEl.prepend === "function") {
+        targetEl.prepend(badge);
+      } else if (targetEl.firstChild && typeof targetEl.insertBefore === "function") {
+        targetEl.insertBefore(badge, targetEl.firstChild);
+      } else if (typeof targetEl.appendChild === "function") {
+        targetEl.appendChild(badge);
+      }
+    }
+  }
+
+  return { highlightedCount: matchedIds.length, matchedIds };
+}
+
+/**
+ * Opt-in highlighting of suspicious reviews mapped by stable ID / DOM text verification.
+ * Watches lazy-loaded DOM changes via a bounded MutationObserver and auto-cleans on SPA navigation.
+ * @param {object} options
+ */
+function applyReviewHighlights(options = {}) {
+  const results = Array.isArray(options.results) ? options.results : [];
+  const rawReviews = Array.isArray(options.reviews) ? options.reviews : [];
+  const expectedUrl = normalizePageUrlForHighlight(options.url || "");
+  const currentUrl =
+    typeof window !== "undefined" && window.location && window.location.href
+      ? normalizePageUrlForHighlight(window.location.href)
+      : "";
+
+  if (expectedUrl && currentUrl && expectedUrl !== currentUrl) {
+    clearReviewHighlights();
+    return {
+      success: false,
+      error: "STALE_PAGE_CONTEXT",
+      message: "Page changed before highlights could be applied.",
+      highlightedCount: 0,
+      matchedIds: [],
+    };
+  }
+
+  clearReviewHighlights();
+  if (results.length === 0) {
+    return { success: true, highlightedCount: 0, matchedIds: [] };
+  }
+
+  ensureHighlightStylesheet();
+  const { highlightedCount, matchedIds } = renderMatchedHighlights(results, rawReviews);
+
+  highlightState.enabled = true;
+  highlightState.expectedUrl = expectedUrl || currentUrl || null;
+  highlightState.results = results;
+  highlightState.reviews = rawReviews;
+  highlightState.mutationCount = 0;
+
+  // Bounded observer for lazy-loaded reviews + SPA URL change cleanup
+  const maxWaitMs = Math.max(0, Math.min(60000, Number(options.observeMs ?? 30000)));
+  const maxMutations = Math.max(1, Math.min(200, Number(options.maxMutations ?? 80)));
+  const rootNode =
+    typeof document !== "undefined" ? document.body || document.documentElement : null;
+
+  const checkUrlOrCleanup = () => {
+    const nowUrl =
+      typeof window !== "undefined" && window.location && window.location.href
+        ? normalizePageUrlForHighlight(window.location.href)
+        : "";
+    if (highlightState.expectedUrl && nowUrl && nowUrl !== highlightState.expectedUrl) {
+      clearReviewHighlights();
+      return true;
+    }
+    return false;
+  };
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    highlightState.navHandler = () => {
+      clearReviewHighlights();
+    };
+    window.addEventListener("popstate", highlightState.navHandler);
+    window.addEventListener("hashchange", highlightState.navHandler);
+  }
+
+  if (maxWaitMs > 0 && typeof MutationObserver !== "undefined" && rootNode) {
+    highlightState.observer = new MutationObserver((mutations) => {
+      if (!highlightState.enabled || checkUrlOrCleanup()) return;
+
+      // Ignore mutations caused solely by our own ReviewLens badges
+      const hasExternalNodes = Array.isArray(mutations)
+        ? mutations.some((m) =>
+            Array.from(m.addedNodes || []).some(
+              (n) => !n || !n.getAttribute || n.getAttribute("data-reviewlens-badge") !== "true"
+            )
+          )
+        : true;
+      if (!hasExternalNodes) return;
+
+      highlightState.mutationCount += Array.isArray(mutations) ? mutations.length : 1;
+      if (highlightState.mutationCount >= maxMutations) {
+        if (highlightState.observer) {
+          try {
+            highlightState.observer.disconnect();
+          } catch (_) {}
+          highlightState.observer = null;
+        }
+        return;
+      }
+
+      if (highlightState.debounceTimer) clearTimeout(highlightState.debounceTimer);
+      highlightState.debounceTimer = setTimeout(() => {
+        if (!highlightState.enabled || checkUrlOrCleanup()) return;
+        renderMatchedHighlights(highlightState.results, highlightState.reviews);
+      }, 200);
+    });
+
+    try {
+      highlightState.observer.observe(rootNode, { childList: true, subtree: true });
+      highlightState.maxEndTimer = setTimeout(() => {
+        if (highlightState.observer) {
+          try {
+            highlightState.observer.disconnect();
+          } catch (_) {}
+          highlightState.observer = null;
+        }
+      }, maxWaitMs);
+    } catch (_) {
+      // Ignore observer setup error on restricted roots
+    }
+  }
+
+  return {
+    success: true,
+    highlightedCount,
+    matchedIds,
+  };
+}
+
 // Attach to window for executeScript in Chrome Extension MV3
 if (typeof window !== "undefined") {
   window.extractReviews = extractReviews;
   window.extractReviewsWithObserver = extractReviewsWithObserver;
   window.SELECTORS = SELECTORS;
   window.extractSellerInfo = extractSellerInfo;
+  window.extractAvailableTotalReviewCount = extractAvailableTotalReviewCount;
   window.extractIndicatorsFromContainer = extractIndicatorsFromContainer;
+  window.applyReviewHighlights = applyReviewHighlights;
+  window.clearReviewHighlights = clearReviewHighlights;
 }
 
 // Export for Node.js / Jest / test suites
@@ -1455,6 +2057,7 @@ if (typeof module !== "undefined" && module.exports) {
     extractReviews,
     extractReviewsWithObserver,
     extractSellerInfo,
+    extractAvailableTotalReviewCount,
     extractIndicatorsFromContainer,
     extractAmazonReviews,
     extractFlipkartReviews,
@@ -1472,5 +2075,10 @@ if (typeof module !== "undefined" && module.exports) {
     extractFromSemanticAttributes,
     extractFromRepeatedSiblings,
     deduplicateAndFormat,
+    applyReviewHighlights,
+    clearReviewHighlights,
+    findMatchingReviewDomElement,
+    normalizePageUrlForHighlight,
+    resolveSharedClassificationIndicator,
   };
 }

@@ -111,6 +111,11 @@ class AnalyzeRequest(BaseModel):
         default=None,
         description="Optional seller rating out of 5 or seller metadata dict.",
     )
+    available_total: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Optional total number of reviews advertised on the product page, if known.",
+    )
 
 
 class ReasonOut(BaseModel):
@@ -123,6 +128,18 @@ class ReasonOut(BaseModel):
     text: str = Field(
         ...,
         description="Human-readable explanation of the detected indicator.",
+    )
+    reason_code: Optional[str] = Field(
+        default=None,
+        description="Stable deterministic identifier for the explanation rationale.",
+    )
+    evidence_source: Optional[str] = Field(
+        default=None,
+        description="Provenance category: 'model_attribution', 'observed_style_heuristic', 'uncertainty_gate', or 'observed_metadata'.",
+    )
+    attribution_available: Optional[bool] = Field(
+        default=None,
+        description="Whether linear/surrogate feature attribution was available for model-based reasons.",
     )
 
 
@@ -159,6 +176,10 @@ class ReviewResult(BaseModel):
         default=None,
         description="Model version used for the prediction.",
     )
+    feature_attribution_status: Optional[str] = Field(
+        default=None,
+        description="Model feature attribution availability: 'available' or 'unavailable'.",
+    )
     reasons: List[ReasonOut] = Field(
         default_factory=list,
         description="List of explainability rationale items for the classification.",
@@ -171,7 +192,22 @@ class Summary(BaseModel):
     total: int = Field(
         ...,
         ge=0,
-        description="Total number of reviews analyzed.",
+        description="Total number of unique usable reviews analyzed.",
+    )
+    analyzed_count: int = Field(
+        default=0,
+        ge=0,
+        description="Count of unique usable reviews included in scoring.",
+    )
+    excluded_count: int = Field(
+        default=0,
+        ge=0,
+        description="Count of duplicate extraction artifacts and invalid review entries excluded.",
+    )
+    available_total: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Total advertised review count on the product page, if known.",
     )
     suspicious_count: int = Field(
         ...,
@@ -246,6 +282,10 @@ class Summary(BaseModel):
     product_score_breakdown: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Multi-factor heuristic scoring breakdown including component values, weights, coverage, caps, sample_size, and scoring_version.",
+    )
+    summary_explanations: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Structured deterministic product summary explanations with stable reason_code, category, evidence_source, and readable text.",
     )
 
 

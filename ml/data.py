@@ -12,12 +12,24 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
+import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold, train_test_split
 
 from ml.config import PROCESSED_DATA_DIR, RANDOM_SEED, TEST_SIZE, VAL_SIZE
+
+GROUP_COLUMN_CANDIDATES: tuple[str, ...] = (
+    "product_id",
+    "asin",
+    "item_id",
+    "reviewer_id",
+    "user_id",
+    "author_id",
+)
 
 # Configurable column mapping for raw datasets.
 # Users can adapt this module to new datasets by editing this dictionary.
@@ -170,14 +182,44 @@ def load_raw(
     df["label"] = df["label"].apply(lambda v: _normalize_label(v, label_map))
     df["label"] = df["label"].astype(int)
 
-    # Keep only standardized columns if present
+    # Keep only standardized columns if present (plus optional group IDs for leakage-free splitting)
     desired_cols = ["text", "label"]
     if "rating" in df.columns:
         desired_cols.append("rating")
     if "category" in df.columns:
         desired_cols.append("category")
+    group_col = cfg.get("group_col")
+    if isinstance(group_col, str) and group_col in df.columns and group_col not in desired_cols:
+        desired_cols.append(group_col)
+    for cand in GROUP_COLUMN_CANDIDATES:
+        if cand in df.columns and cand not in desired_cols:
+            desired_cols.append(cand)
 
     return df[desired_cols].copy()
+
+
+def normalize_text_for_audit(text: Any) -> str:
+    """Normalize text for duplicate and cross-split leakage auditing."""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.strip().lower().split())
+
+
+def detect_group_column(
+    df: pd.DataFrame,
+    preferred_col: Optional[str] = None,
+) -> Optional[str]:
+    """Return the first available product/reviewer group column with >= 2 distinct groups."""
+    candidates: list[str] = []
+    if preferred_col:
+        candidates.append(preferred_col)
+    candidates.extend(GROUP_COLUMN_CANDIDATES)
+    for col in candidates:
+        if col in df.columns:
+            non_null = df[col].dropna()
+            if non_null.nunique() >= 2:
+                return col
+    return None
 
 
 def clean_dataset(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
@@ -211,9 +253,10 @@ def clean_dataset(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     cleaned = cleaned[cleaned["text"] != ""]
     null_or_empty_removed = rows_before - len(cleaned)
 
-    # 3. Drop exact duplicate texts (keep first)
+    # 3. Drop exact and whitespace/case-normalized duplicate texts (keep first)
     rows_pre_dup = len(cleaned)
-    cleaned = cleaned.drop_duplicates(subset=["text"], keep="first")
+    cleaned["_norm_text"] = cleaned["text"].apply(normalize_text_for_audit)
+    cleaned = cleaned.drop_duplicates(subset=["_norm_text"], keep="first").drop(columns=["_norm_text"])
     duplicates_removed = rows_pre_dup - len(cleaned)
 
     # 4. Drop reviews shorter than 5 words
@@ -247,62 +290,94 @@ def clean_dataset(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     return cleaned, report
 
 
+def _split_group_aware(
+    df: pd.DataFrame,
+    target_ratio: float,
+    group_col: str,
+    random_state: int,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Split a DataFrame into (majority, holdout) keeping all group_col values strictly disjoint."""
+    groups = df[group_col].fillna("__missing_group__").astype(str)
+    y = df["label"].values
+    unique_groups = groups.nunique()
+
+    if unique_groups >= 3 and len(np.unique(y)) >= 2 and 0.0 < target_ratio < 0.5:
+        n_splits = max(2, min(unique_groups, int(round(1.0 / target_ratio))))
+        try:
+            sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+            best_train_idx = None
+            best_hold_idx = None
+            best_diff = float("inf")
+            for tr_idx, te_idx in sgkf.split(df, y, groups):
+                if len(np.unique(y[te_idx])) < 2:
+                    continue
+                diff = abs((len(te_idx) / len(df)) - target_ratio)
+                if diff < best_diff:
+                    best_diff = diff
+                    best_train_idx, best_hold_idx = tr_idx, te_idx
+            if best_train_idx is not None and best_hold_idx is not None:
+                return (
+                    df.iloc[best_train_idx].reset_index(drop=True),
+                    df.iloc[best_hold_idx].reset_index(drop=True),
+                )
+        except Exception:
+            pass
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=target_ratio, random_state=random_state)
+    tr_idx, te_idx = next(gss.split(df, y, groups))
+    return df.iloc[tr_idx].reset_index(drop=True), df.iloc[te_idx].reset_index(drop=True)
+
+
 def split_dataset(
     df: pd.DataFrame,
     test_size: float = TEST_SIZE,
     val_size: float = VAL_SIZE,
     random_state: int = RANDOM_SEED,
     output_dir: Path | None = None,
+    group_col: Optional[str] = None,
+    auto_group: bool = True,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Perform a stratified train/validation/test split and save CSVs.
+    """Perform a stratified (and group-aware when product/reviewer groups exist) train/val/test split.
 
-    Ensures no duplicate texts leak across splits. Saves:
-    - train.csv
-    - val.csv
-    - test.csv
-    to the designated output directory (defaults to data/processed/).
-
-    Args:
-        df: Cleaned DataFrame with 'text' and 'label' columns.
-        test_size: Proportion of dataset allocated to the test set.
-        val_size: Proportion of dataset allocated to the validation set.
-        random_state: Random seed for reproducibility.
-        output_dir: Output directory path. Defaults to PROCESSED_DATA_DIR.
-
-    Returns:
-        Tuple of (train_df, val_df, test_df).
-
-    Raises:
-        ValueError: If splits leak duplicate reviews or stratification fails.
+    Ensures no exact or normalized duplicate texts (and no shared group_col IDs when
+    available) leak across splits. Saves train.csv, val.csv, test.csv.
     """
-    # Defensive check: ensure no exact duplicate texts exist in input
-    deduped = df.drop_duplicates(subset=["text"], keep="first").reset_index(drop=True)
+    deduped = df.copy()
+    deduped["_norm_text"] = deduped["text"].apply(normalize_text_for_audit)
+    deduped = deduped.drop_duplicates(subset=["_norm_text"], keep="first").drop(columns=["_norm_text"]).reset_index(drop=True)
 
-    # First split: separate test set from train + validation
-    train_val_df, test_df = train_test_split(
-        deduped,
-        test_size=test_size,
-        random_state=random_state,
-        stratify=deduped["label"],
+    resolved_group = (
+        group_col
+        if (group_col and group_col in deduped.columns)
+        else (detect_group_column(deduped) if auto_group else None)
     )
 
-    # Second split: separate validation set from train
-    val_relative_ratio = val_size / (1.0 - test_size)
-    train_df, val_df = train_test_split(
-        train_val_df,
-        test_size=val_relative_ratio,
-        random_state=random_state,
-        stratify=train_val_df["label"],
-    )
+    if resolved_group is not None and deduped[resolved_group].dropna().nunique() >= 4:
+        train_val_df, test_df = _split_group_aware(deduped, test_size, resolved_group, random_state)
+        val_relative_ratio = val_size / (1.0 - test_size)
+        train_df, val_df = _split_group_aware(train_val_df, val_relative_ratio, resolved_group, random_state)
+    else:
+        train_val_df, test_df = train_test_split(
+            deduped,
+            test_size=test_size,
+            random_state=random_state,
+            stratify=deduped["label"],
+        )
+        val_relative_ratio = val_size / (1.0 - test_size)
+        train_df, val_df = train_test_split(
+            train_val_df,
+            test_size=val_relative_ratio,
+            random_state=random_state,
+            stratify=train_val_df["label"],
+        )
+        train_df = train_df.reset_index(drop=True)
+        val_df = val_df.reset_index(drop=True)
+        test_df = test_df.reset_index(drop=True)
 
-    train_df = train_df.reset_index(drop=True)
-    val_df = val_df.reset_index(drop=True)
-    test_df = test_df.reset_index(drop=True)
-
-    # Assert no duplicate text leakage across splits
-    train_texts = set(train_df["text"])
-    val_texts = set(val_df["text"])
-    test_texts = set(test_df["text"])
+    # Assert no exact or normalized duplicate text leakage across splits
+    train_texts = set(train_df["text"].apply(normalize_text_for_audit))
+    val_texts = set(val_df["text"].apply(normalize_text_for_audit))
+    test_texts = set(test_df["text"].apply(normalize_text_for_audit))
 
     if not train_texts.isdisjoint(val_texts):
         overlap = train_texts.intersection(val_texts)
@@ -314,6 +389,13 @@ def split_dataset(
         overlap = val_texts.intersection(test_texts)
         raise ValueError(f"Data leakage detected! {len(overlap)} text(s) overlap between val and test.")
 
+    if resolved_group is not None:
+        tr_g = set(train_df[resolved_group].dropna().astype(str))
+        va_g = set(val_df[resolved_group].dropna().astype(str))
+        te_g = set(test_df[resolved_group].dropna().astype(str))
+        if not (tr_g.isdisjoint(va_g) and tr_g.isdisjoint(te_g) and va_g.isdisjoint(te_g)):
+            raise ValueError(f"Group leakage detected on column '{resolved_group}'.")
+
     # Save to disk
     target_dir = Path(output_dir) if output_dir is not None else PROCESSED_DATA_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -323,6 +405,122 @@ def split_dataset(
     test_df.to_csv(target_dir / "test.csv", index=False)
 
     return train_df, val_df, test_df
+
+
+def _class_dist_summary(df: Optional[pd.DataFrame]) -> Optional[Dict[str, Any]]:
+    if df is None:
+        return None
+    total = len(df)
+    counts = df["label"].value_counts().to_dict() if total > 0 else {}
+    g0 = int(counts.get(0, 0))
+    d1 = int(counts.get(1, 0))
+    return {
+        "total": total,
+        "genuine_0": g0,
+        "deceptive_1": d1,
+        "deceptive_pct": round((d1 / total) * 100.0, 2) if total > 0 else 0.0,
+    }
+
+
+def audit_dataset_and_splits(
+    train_df: Optional[pd.DataFrame],
+    val_df: Optional[pd.DataFrame],
+    test_df: pd.DataFrame,
+    group_col: Optional[str] = None,
+    near_dup_threshold: float = 0.85,
+) -> Dict[str, Any]:
+    """Audit duplicates, normalized overlap, near-duplicate cross-split similarity, and group leakage."""
+    splits = {"train": train_df, "val": val_df, "test": test_df}
+    split_sizes = {name: (len(df) if df is not None else None) for name, df in splits.items()}
+    class_distribution = {name: _class_dist_summary(df) for name, df in splits.items()}
+
+    within_split_norm_dups: Dict[str, Optional[int]] = {}
+    norm_sets: Dict[str, set[str]] = {}
+    raw_sets: Dict[str, set[str]] = {}
+    for name, df in splits.items():
+        if df is None:
+            within_split_norm_dups[name] = None
+            continue
+        norms = df["text"].astype(str).apply(normalize_text_for_audit)
+        within_split_norm_dups[name] = int(norms.duplicated().sum())
+        norm_sets[name] = set(norms)
+        raw_sets[name] = set(df["text"].astype(str))
+
+    def _pair_overlap(sets_map: Dict[str, set[str]], a: str, b: str) -> Optional[int]:
+        if a not in sets_map or b not in sets_map:
+            return None
+        return len(sets_map[a].intersection(sets_map[b]))
+
+    exact_overlap = {
+        "train_val": _pair_overlap(raw_sets, "train", "val"),
+        "train_test": _pair_overlap(raw_sets, "train", "test"),
+        "val_test": _pair_overlap(raw_sets, "val", "test"),
+    }
+    normalized_overlap = {
+        "train_val": _pair_overlap(norm_sets, "train", "val"),
+        "train_test": _pair_overlap(norm_sets, "train", "test"),
+        "val_test": _pair_overlap(norm_sets, "val", "test"),
+    }
+
+    # Check available group columns (product/reviewer IDs)
+    detected_group_cols: list[str] = []
+    for col in ([group_col] if group_col else []) + list(GROUP_COLUMN_CANDIDATES):
+        if col and col not in detected_group_cols and col in test_df.columns:
+            detected_group_cols.append(col)
+
+    active_group_col = detected_group_cols[0] if detected_group_cols else None
+    group_overlap: Any = None
+    if active_group_col is not None:
+        g_sets: Dict[str, set[str]] = {}
+        for name, df in splits.items():
+            if df is not None and active_group_col in df.columns:
+                g_sets[name] = set(df[active_group_col].dropna().astype(str))
+        group_overlap = {
+            "group_col": active_group_col,
+            "train_val": _pair_overlap(g_sets, "train", "val"),
+            "train_test": _pair_overlap(g_sets, "train", "test"),
+            "val_test": _pair_overlap(g_sets, "val", "test"),
+        }
+
+    # Near-duplicate similarity check against held-out test using char n-gram TF-IDF
+    near_dup_cross_split: Dict[str, Optional[int]] = {"train_test": None, "val_test": None}
+    test_texts = [normalize_text_for_audit(t) for t in test_df["text"].astype(str)]
+    if test_texts and (train_df is not None or val_df is not None):
+        ref_splits = [("train", train_df), ("val", val_df)]
+        for ref_name, ref_df in ref_splits:
+            if ref_df is None or len(ref_df) == 0:
+                continue
+            ref_texts = [normalize_text_for_audit(t) for t in ref_df["text"].astype(str)]
+            if len(ref_texts) <= 5000 and len(test_texts) <= 2000:
+                vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5))
+                ref_mat = vec.fit_transform(ref_texts)
+                test_mat = vec.transform(test_texts)
+                sim = cosine_similarity(test_mat, ref_mat)
+                flagged = int((sim.max(axis=1) >= near_dup_threshold).sum())
+                near_dup_cross_split[f"{ref_name}_test"] = flagged
+
+    risk_flags: list[str] = []
+    if len(test_df) < 30:
+        risk_flags.append("small_held_out_test_set")
+    if active_group_col is None:
+        risk_flags.append("no_product_or_reviewer_group_column")
+    if any((v or 0) > 0 for v in exact_overlap.values()) or any((v or 0) > 0 for v in normalized_overlap.values()):
+        risk_flags.append("cross_split_exact_or_normalized_leakage")
+    if any((v or 0) > 0 for v in near_dup_cross_split.values()):
+        risk_flags.append("near_duplicate_or_template_similarity_across_splits")
+
+    return {
+        "split_sizes": split_sizes,
+        "class_distribution": class_distribution,
+        "within_split_normalized_duplicates": within_split_norm_dups,
+        "exact_text_overlap": exact_overlap,
+        "normalized_text_overlap": normalized_overlap,
+        "near_duplicate_threshold": near_dup_threshold,
+        "near_duplicate_test_matches": near_dup_cross_split,
+        "group_columns_present": detected_group_cols,
+        "group_overlap": group_overlap if group_overlap is not None else "unavailable_no_group_column",
+        "leakage_risk_flags": risk_flags,
+    }
 
 
 def main() -> None:

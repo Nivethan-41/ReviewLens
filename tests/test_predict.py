@@ -61,6 +61,7 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
             "uncertainty_reason",
             "calibration_status",
             "model_version",
+            "feature_attribution_status",
             "reasons",
         }
         assert set(r.keys()) == expected_result_keys
@@ -86,6 +87,9 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
     assert isinstance(summary, dict)
     expected_summary_keys = {
         "total",
+        "analyzed_count",
+        "excluded_count",
+        "available_total",
         "suspicious_count",
         "suspicious_pct",
         "reliability_score",
@@ -103,6 +107,7 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
         "signals",
         "metadata_summary",
         "product_score_breakdown",
+        "summary_explanations",
     }
     assert set(summary.keys()) == expected_summary_keys
 

@@ -101,6 +101,8 @@ def compute_product_genuineness_score(
     low_sample_cap: float = PRODUCT_SCORE_LOW_SAMPLE_CAP,
     low_sample_threshold: int = MIN_REVIEWS_FOR_RELIABILITY,
     scoring_version: str = SCORING_VERSION,
+    available_total: Optional[int] = None,
+    is_partial_extraction: bool = False,
 ) -> dict[str, Any]:
     """Compute a deterministic 0-100 heuristic product genuineness score and breakdown.
 
@@ -278,6 +280,10 @@ def compute_product_genuineness_score(
         capped_score = round(float(low_sample_cap), 1)
         caps_applied.append(
             f"low_sample_cap ({capped_score:.1f}) applied because sample_size ({sample_size}) < {low_sample_threshold}"
+        )
+    if is_partial_extraction and available_total is not None and available_total > sample_size:
+        caps_applied.append(
+            f"partial_extraction_qualification: {sample_size} unique usable reviews analyzed out of {available_total} advertised"
         )
 
     final_score = round(float(np.clip(capped_score, 0.0, 100.0)), 1)

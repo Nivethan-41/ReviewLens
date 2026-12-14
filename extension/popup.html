@@ -7,24 +7,37 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="app-container">
+  <div id="app-container" class="app-container" data-ui-state="idle">
     <!-- Header -->
-    <header class="header">
-      <div class="brand">
-        <img src="icons/icon48.png" alt="ReviewLens Logo" class="logo">
-        <div class="brand-text">
-          <h1>ReviewLens</h1>
-          <p class="subtitle">AI Fake Review Detector</p>
+    <header class="header" role="banner">
+      <div class="header-row">
+        <div class="brand">
+          <img src="icons/icon48.png" alt="ReviewLens Logo" class="logo">
+          <div class="brand-text">
+            <h1>ReviewLens</h1>
+            <p class="subtitle">AI Fake Review Detector</p>
+          </div>
         </div>
+        <span id="analysis-status-pill" class="status-pill status-idle" role="status" aria-live="polite">Ready</span>
       </div>
     </header>
+
+    <!-- Product Context & Live Status Strip -->
+    <section id="product-context" class="product-context-bar hidden" aria-labelledby="product-title">
+      <div class="product-context-top">
+        <span id="product-site" class="site-badge">Web Page</span>
+        <h2 id="product-title" class="product-title">Active Product Page</h2>
+      </div>
+      <p id="product-url" class="product-url">Open a supported product page to inspect reviews.</p>
+      <p id="analysis-status-text" class="analysis-status-text" role="status" aria-live="polite">Ready to analyze visible reviews.</p>
+    </section>
 
     <!-- Main Content Area with 4 States -->
     <main id="main-content" class="main-content">
       <!-- 1. Idle State -->
-      <section id="state-idle" class="state-view">
+      <section id="state-idle" class="state-view" aria-label="Start review analysis">
         <div class="idle-card">
-          <div class="idle-icon-wrap">
+          <div class="idle-icon-wrap" aria-hidden="true">
             <svg class="idle-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path>
               <path d="M9 10h.01M12 10h.01M15 10h.01"></path>
@@ -32,7 +45,7 @@
           </div>
           <p class="idle-desc">Inspect customer reviews on this page for machine-generated text, bot spam, and deceptive sentiment anomalies.</p>
           <div class="page-suggestion-tip">
-            <span class="tip-icon">💡</span>
+            <span class="tip-icon" aria-hidden="true">💡</span>
             <span class="tip-text">Please open the page full of reviews (e.g. click <em>"See all reviews"</em>, <em>"More reviews"</em>, or <em>"Load more reviews"</em>) so more reviews can be read for the analysis.</span>
           </div>
           <button id="analyze-btn" class="btn btn-primary" type="button">Analyze this page</button>
@@ -40,18 +53,18 @@
       </section>
 
       <!-- 2. Loading State -->
-      <section id="state-loading" class="state-view hidden">
-        <div class="loading-card">
-          <div class="spinner"></div>
+      <section id="state-loading" class="state-view hidden" aria-label="Analysis in progress">
+        <div class="loading-card" role="status" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
           <p id="loading-text" class="loading-text">Analyzing reviews...</p>
           <p class="loading-subtext">Evaluating stylometric patterns and reliability signals</p>
         </div>
       </section>
 
       <!-- 3. Error State -->
-      <section id="state-error" class="state-view hidden">
-        <div class="error-card">
-          <div class="error-icon-wrap">
+      <section id="state-error" class="state-view hidden" aria-label="Analysis error">
+        <div class="error-card" role="alert">
+          <div class="error-icon-wrap" aria-hidden="true">
             <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="10"></circle>
               <line x1="12" y1="8" x2="12" y2="12"></line>
@@ -68,23 +81,53 @@
       </section>
 
       <!-- 4. Results State -->
-      <section id="state-results" class="state-view hidden">
+      <section id="state-results" class="state-view hidden" aria-label="Analysis results dashboard">
         <!-- Results Header / Action Bar -->
         <div class="results-header">
           <span class="results-heading">Product Genuineness</span>
-          <button id="reanalyze-btn" class="btn-reanalyze" type="button" title="Clear cache and re-analyze page">
-            <svg class="reanalyze-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <polyline points="1 20 1 14 7 14"></polyline>
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-            </svg>
-            Re-analyze
-          </button>
+          <div class="results-actions">
+            <button
+              id="highlight-toggle-btn"
+              class="btn-highlight"
+              type="button"
+              aria-pressed="false"
+              title="Opt-in highlight of potentially deceptive reviews on the product page"
+            >
+              Highlight on Page
+            </button>
+            <button
+              id="highlight-reset-btn"
+              class="btn-highlight-reset hidden"
+              type="button"
+              title="Clear highlights from the product page"
+            >
+              Reset
+            </button>
+            <button id="reanalyze-btn" class="btn-reanalyze" type="button" title="Clear cache and re-analyze page">
+              <svg class="reanalyze-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <polyline points="1 20 1 14 7 14"></polyline>
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+              </svg>
+              Re-analyze
+            </button>
+          </div>
+        </div>
+        <p id="highlight-status-text" class="highlight-status-text hidden" role="status" aria-live="polite"></p>
+
+        <!-- Stale Cache Banner (W5.2) -->
+        <div id="stale-cache-banner" class="stale-cache-banner hidden" role="status" aria-live="polite">
+          <span id="stale-cache-text">Cached results may be stale. Click Re-analyze to refresh.</span>
+        </div>
+
+        <!-- Partial Analysis Banner (W5.8) -->
+        <div id="partial-state-banner" class="partial-state-banner hidden" role="status" aria-live="polite">
+          <span id="partial-state-text">Partial results shown: limited or incomplete review coverage.</span>
         </div>
 
         <!-- Volume Alert Banner (1b) -->
         <div id="volume-risk-banner" class="volume-risk-banner hidden" role="alert">
-          <div class="volume-risk-icon-wrap">
+          <div class="volume-risk-icon-wrap" aria-hidden="true">
             <svg class="volume-risk-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
               <line x1="12" y1="9" x2="12" y2="13"></line>
@@ -97,7 +140,7 @@
         </div>
 
         <!-- Top Product Genuineness Card (1a) -->
-        <div class="summary-card genuineness-card">
+        <article class="summary-card genuineness-card" aria-labelledby="genuineness-verdict">
           <div class="genuineness-header-row">
             <div class="genuineness-title-group">
               <span class="genuineness-eyebrow">Overall Assessment</span>
@@ -110,15 +153,15 @@
 
           <!-- Circular and Horizontal Score Gauge Display -->
           <div class="gauge-display-container">
-            <div class="circular-gauge-box">
+            <div class="circular-gauge-box" aria-hidden="true">
               <svg class="circular-gauge-svg" viewBox="0 0 120 120" width="96" height="96">
                 <circle class="gauge-circle-bg" cx="60" cy="60" r="48" stroke-width="9" />
                 <circle id="genuineness-circle" class="gauge-circle-fill stroke-green" cx="60" cy="60" r="48" stroke-width="9" stroke-dasharray="301.59" stroke-dashoffset="0" />
               </svg>
               <div class="gauge-center-box">
                 <span id="product-genuineness-score" class="score-large">--</span>
-                <span class="score-pct">%</span>
-                <span class="score-subcaption">Score</span>
+                <span id="score-unit" class="score-pct">%</span>
+                <span class="score-subcaption">Heuristic</span>
               </div>
             </div>
 
@@ -130,18 +173,38 @@
 
               <!-- Horizontal Progress Gauge Bar -->
               <div class="gauge-container">
-                <div class="gauge-track">
+                <div
+                  id="score-progressbar"
+                  class="gauge-track"
+                  role="progressbar"
+                  aria-label="Observed review reliability heuristic score"
+                  aria-valuemin="0"
+                  aria-valuemax="100"
+                  aria-valuenow="0"
+                  aria-valuetext="Pending analysis"
+                >
                   <div id="gauge-fill" class="gauge-fill gauge-green" style="width: 0%;"></div>
                 </div>
               </div>
             </div>
           </div>
 
+          <p id="score-heuristic-note" class="score-heuristic-note">
+            Heuristic score about observed reviews and metadata signals — not a probability of product authenticity.
+          </p>
+
+          <!-- Coverage & Sample Metadata Strip (W4.6/W4.7/W5.2) -->
+          <div id="score-coverage-row" class="score-coverage-row">
+            <span id="coverage-analyzed" class="coverage-chip">Analyzed: 0 usable</span>
+            <span id="coverage-signal" class="coverage-chip">Signal Coverage: --</span>
+            <span id="coverage-version" class="coverage-chip hidden">v1.0</span>
+          </div>
+
           <!-- Decision-Support Stats Grid (1c) -->
           <div class="decision-stats-grid">
             <div class="decision-stat-card">
               <div class="decision-stat-header">
-                <svg class="decision-stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="decision-stat-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
                   <circle cx="12" cy="13" r="4"></circle>
                 </svg>
@@ -153,7 +216,7 @@
 
             <div class="decision-stat-card">
               <div class="decision-stat-header">
-                <svg class="decision-stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="decision-stat-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <circle cx="12" cy="12" r="10"></circle>
                   <line x1="12" y1="8" x2="12" y2="12"></line>
                   <line x1="12" y1="16" x2="12.01" y2="16"></line>
@@ -166,7 +229,7 @@
 
             <div class="decision-stat-card">
               <div class="decision-stat-header">
-                <svg class="decision-stat-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg class="decision-stat-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>
                 </svg>
                 <span class="decision-stat-title">Seller Trust</span>
@@ -179,9 +242,9 @@
           <!-- Secondary legacy stats summary for compatibility -->
           <div class="stats-overview-bar">
             <span class="overview-item">Total: <strong id="stat-total">0</strong></span>
-            <span class="overview-sep">•</span>
+            <span class="overview-sep" aria-hidden="true">•</span>
             <span class="overview-item">Suspicious: <strong id="stat-suspicious">0</strong></span>
-            <span class="overview-sep">•</span>
+            <span class="overview-sep" aria-hidden="true">•</span>
             <span class="overview-item">Reliability: <strong id="reliability-score">0</strong>/100 (<span id="reliability-label">Moderate</span>)</span>
           </div>
 
@@ -190,13 +253,62 @@
             <h3 class="insights-heading">Key Insights</h3>
             <ul id="insights-list" class="insights-list"></ul>
           </div>
-        </div>
+
+          <!-- Multi-Factor Component Breakdown (W4.6/W5.2) -->
+          <details id="score-breakdown-section" class="score-breakdown-section hidden">
+            <summary class="score-breakdown-summary">Score Component Breakdown</summary>
+            <ul id="score-components-list" class="score-components-list"></ul>
+          </details>
+        </article>
+
+        <!-- Review Distribution Charts (W5.3) -->
+        <section id="charts-section" class="charts-section" aria-label="Review distribution charts">
+          <!-- Chart 1: Classification Breakdown & Deceptive Share -->
+          <div class="chart-card">
+            <div class="chart-card-header">
+              <h3 class="chart-heading">Classification Breakdown</h3>
+              <span id="deceptive-share-pill" class="deceptive-share-pill">0% potentially deceptive</span>
+            </div>
+            <svg
+              id="classification-chart-svg"
+              class="classification-chart-svg"
+              viewBox="0 0 300 16"
+              role="img"
+              aria-labelledby="cls-chart-title cls-chart-desc"
+            >
+              <title id="cls-chart-title">Review classification breakdown</title>
+              <desc id="cls-chart-desc">0 unique analyzed reviews.</desc>
+              <rect id="cls-bar-empty" x="0" y="0" width="300" height="16" rx="4" fill="#e2e8f0" />
+              <rect id="cls-bar-suspicious" x="0" y="0" width="0" height="16" fill="#dc2626" />
+              <rect id="cls-bar-uncertain" x="0" y="0" width="0" height="16" fill="#d97706" />
+              <rect id="cls-bar-genuine" x="0" y="0" width="0" height="16" fill="#16a34a" />
+            </svg>
+            <ul id="classification-chart-legend" class="chart-legend" aria-label="Classification counts"></ul>
+            <p id="classification-chart-summary" class="chart-text-summary">0 unique analyzed reviews.</p>
+          </div>
+
+          <!-- Chart 2: 1-5 Star Rating Distribution & Missing Ratings -->
+          <div class="chart-card">
+            <div class="chart-card-header">
+              <h3 class="chart-heading">Rating Distribution (1–5 Stars)</h3>
+              <span id="rating-chart-badge" class="rating-coverage-badge">0 rated</span>
+            </div>
+            <div
+              id="rating-distribution-chart"
+              class="rating-bars-list"
+              role="group"
+              aria-label="1 to 5 star rating distribution"
+            ></div>
+            <div id="rating-missing-row" class="rating-missing-row">Missing / unrated: 0 of 0 (0%)</div>
+            <p id="rating-chart-summary" class="chart-text-summary">No rating data available.</p>
+          </div>
+        </section>
 
         <!-- Reviews Section -->
-        <div class="reviews-section">
+        <section class="reviews-section" aria-label="Analyzed reviews">
           <!-- Suggestion banner for deeper review sample -->
           <div class="page-suggestion-tip">
-            <span class="tip-icon">💡</span>
+            <span class="tip-icon" aria-hidden="true">💡</span>
             <span class="tip-text">
               Please open the page full of reviews (e.g. click <em>"See all reviews"</em>, <em>"More reviews"</em>, or <em>"Load more reviews"</em>) so more reviews can be read for the analysis.
             </span>
@@ -210,7 +322,7 @@
                 <span class="sort-label">Sort:</span>
                 <button id="sort-toggle-btn" class="btn-sort" type="button" data-sort="suspicious" title="Toggle sorting order between suspicious-first and media-backed-first">
                   <span id="sort-toggle-text">Suspicious First</span>
-                  <svg class="sort-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg class="sort-icon-svg" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="7 15 12 20 17 15"></polyline>
                     <polyline points="7 9 12 4 17 9"></polyline>
                   </svg>
@@ -218,26 +330,66 @@
               </div>
             </div>
 
-            <!-- Filter Chips (1c/2) -->
-            <div class="filter-chips" role="tablist">
-              <button class="chip active" type="button" data-filter="all">All</button>
-              <button class="chip" type="button" data-filter="media">With Photos/Videos</button>
-              <button class="chip" type="button" data-filter="suspicious">Suspicious</button>
-              <button class="chip" type="button" data-filter="genuine">Genuine</button>
+            <!-- Filter Chips (1c/2) — Quick Presets -->
+            <div class="filter-chips" role="group" aria-label="Filter reviews">
+              <button class="chip active" type="button" data-filter="all" aria-pressed="true">All</button>
+              <button class="chip" type="button" data-filter="media" aria-pressed="false">With Photos/Videos</button>
+              <button class="chip" type="button" data-filter="suspicious" aria-pressed="false">Suspicious</button>
+              <button class="chip" type="button" data-filter="genuine" aria-pressed="false">Genuine</button>
+            </div>
+
+            <!-- Combinable AND Filter Groups (W5.7) -->
+            <div class="advanced-filters" role="group" aria-label="Combine review filters">
+              <div class="advanced-filters-grid">
+                <div class="filter-select-group">
+                  <label class="filter-select-label" for="filter-classification">Classification</label>
+                  <select id="filter-classification" class="filter-select" data-filter-group="classification">
+                    <option value="all" selected>All</option>
+                    <option value="suspicious">Potentially Deceptive</option>
+                    <option value="genuine">Genuine-looking</option>
+                    <option value="uncertain">Uncertain</option>
+                  </select>
+                </div>
+                <div class="filter-select-group">
+                  <label class="filter-select-label" for="filter-verified">Verified</label>
+                  <select id="filter-verified" class="filter-select" data-filter-group="verified">
+                    <option value="all" selected>All</option>
+                    <option value="verified">Verified Purchase</option>
+                    <option value="unverified">Unverified</option>
+                    <option value="unknown">Unknown</option>
+                  </select>
+                </div>
+                <div class="filter-select-group">
+                  <label class="filter-select-label" for="filter-media">Photo / Video</label>
+                  <select id="filter-media" class="filter-select" data-filter-group="media">
+                    <option value="all" selected>All</option>
+                    <option value="with_media">With Photo/Video</option>
+                    <option value="no_media">No Photo/Video</option>
+                    <option value="unknown">Unknown</option>
+                  </select>
+                </div>
+              </div>
+              <div class="advanced-filters-meta">
+                <span id="active-filters-summary" class="active-filters-summary">All reviews shown (AND across groups)</span>
+                <button id="reset-filters-btn" class="btn-reset-filters" type="button" disabled>Reset filters</button>
+              </div>
             </div>
           </div>
 
           <!-- Scrollable Reviews List -->
-          <div id="reviews-list" class="reviews-list"></div>
-          <div id="reviews-empty" class="reviews-empty hidden">No reviews match the selected filter.</div>
-        </div>
+          <div id="reviews-list" class="reviews-list" tabindex="0" aria-label="Analyzed reviews list"></div>
+          <div id="reviews-empty" class="reviews-empty hidden" role="status">No reviews match the selected filter.</div>
+          <div id="reviews-empty-actions" class="reviews-empty-actions hidden">
+            <button id="empty-reset-filters-btn" class="btn-empty-reset" type="button">Reset filters</button>
+          </div>
+        </section>
       </section>
     </main>
 
     <!-- Footer -->
-    <footer class="footer">
+    <footer class="footer" role="contentinfo">
       <span>Results are estimates, not proof.</span>
-      <span class="footer-separator">•</span>
+      <span class="footer-separator" aria-hidden="true">•</span>
       <span id="footer-version">Model v0.1.0</span>
     </footer>
   </div>

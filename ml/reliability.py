@@ -23,6 +23,8 @@ from sklearn.metrics.pairwise import cosine_similarity
 from ml.config import (
     BURST_MAX_DAY_RATIO,
     BURST_WINDOW_DAYS,
+    LOW_REVIEW_MODERATE_THRESHOLD,
+    MAX_REVIEWS_PER_CALL,
     MEDIA_REVIEW_WEIGHT,
     MEDIA_TRUST_PROB_MULTIPLIER,
     METADATA_MIN_COMBINED_PROB_MULTIPLIER,
@@ -35,6 +37,9 @@ from ml.config import (
     NEAR_DUPLICATE_MIN_CHARS,
     NEAR_DUPLICATE_MIN_WORDS,
     NEAR_DUPLICATE_SIMILARITY_THRESHOLD,
+    PARTIAL_EXTRACTION_MIN_ADVERTISED_COUNT,
+    PARTIAL_EXTRACTION_MIN_COVERAGE_RATIO,
+    PRODUCT_SCORE_MIN_REVIEWS,
     PROMO_PHRASE_REPEAT_MIN_REVIEWS,
     PROMO_WORDING_RATIO_THRESHOLD,
     RATING_J_SHAPED_THRESHOLD,
@@ -1002,39 +1007,499 @@ def summarize_supporting_metadata(
     }
 
 
-def _compute_volume_risk(total: int) -> dict[str, Any]:
-    """Evaluate review volume risk based on sample size.
+_USABLE_ALPHA_RE = re.compile(r"[A-Za-z]+")
 
-    Args:
-        total: Total number of reviews.
 
-    Returns:
-        Dict with keys 'is_risky', 'level', 'warning'.
+def _partition_usable_reviews(
+    reviews: list[Any],
+    results: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int]:
+    """Separate unique usable reviews from extraction artifacts and invalid items.
+
+    Duplicate explicit review IDs / artifact-flagged items count toward
+    `excluded_artifact_count`; non-dict items, missing/empty/symbol-only text,
+    explicit `is_invalid` flags, and `empty_or_invalid_text` predictions count
+    toward `excluded_invalid_count`.
     """
-    if total < 5:
-        return {
-            "is_risky": True,
-            "level": "High",
-            "warning": "Very few reviews. High risk of fabricated ratings or insufficient track record.",
-        }
-    elif total < 10:
-        return {
-            "is_risky": True,
-            "level": "Moderate",
-            "warning": "Limited review sample size.",
-        }
+    artifact_flags = identify_extraction_artifacts(reviews)
+    usable_reviews: list[dict[str, Any]] = []
+    usable_results: list[dict[str, Any]] = []
+    excluded_artifact_count = 0
+    excluded_invalid_count = 0
+
+    for idx, rev in enumerate(reviews):
+        res = results[idx] if idx < len(results) and isinstance(results[idx], dict) else {}
+        if not isinstance(rev, dict):
+            excluded_invalid_count += 1
+            continue
+
+        if idx < len(artifact_flags) and artifact_flags[idx]:
+            excluded_artifact_count += 1
+            continue
+
+        raw_text = rev.get("text")
+        is_explicit_invalid = bool(rev.get("is_invalid", False))
+        is_missing_or_blank = not isinstance(raw_text, str) or not raw_text.strip()
+        lacks_alpha_words = (
+            False
+            if is_missing_or_blank
+            else not bool(_USABLE_ALPHA_RE.search(raw_text))
+        )
+        is_invalid_pred = res.get("uncertainty_reason") == "empty_or_invalid_text"
+
+        if is_explicit_invalid or is_missing_or_blank or lacks_alpha_words or is_invalid_pred:
+            excluded_invalid_count += 1
+            continue
+
+        usable_reviews.append(rev)
+        if idx < len(results):
+            usable_results.append(res)
+
+    return usable_reviews, usable_results, excluded_artifact_count, excluded_invalid_count
+
+
+def _compute_volume_risk(
+    analyzed_count: int,
+    *,
+    raw_count: Optional[int] = None,
+    excluded_count: int = 0,
+    excluded_artifact_count: int = 0,
+    excluded_invalid_count: int = 0,
+    available_total: Optional[int] = None,
+    min_reviews_for_score: int = PRODUCT_SCORE_MIN_REVIEWS,
+    low_threshold: int = MIN_REVIEWS_FOR_RELIABILITY,
+    moderate_threshold: int = LOW_REVIEW_MODERATE_THRESHOLD,
+    partial_coverage_threshold: float = PARTIAL_EXTRACTION_MIN_COVERAGE_RATIO,
+    partial_min_advertised: int = PARTIAL_EXTRACTION_MIN_ADVERTISED_COUNT,
+) -> dict[str, Any]:
+    """Evaluate review volume and coverage risk from unique usable reviews.
+
+    Distinguishes genuinely low total product review counts from partial page
+    extraction when `available_total` (advertised total on the page) is known.
+    """
+    usable = max(0, int(analyzed_count))
+    raw_total = usable + max(0, int(excluded_count)) if raw_count is None else max(usable, int(raw_count))
+    excl_total = max(0, int(excluded_count))
+
+    clean_available_total: Optional[int] = None
+    if available_total is not None and not isinstance(available_total, bool):
+        try:
+            avail_int = int(available_total)
+            if avail_int >= 0:
+                clean_available_total = avail_int
+        except (ValueError, TypeError):
+            clean_available_total = None
+
+    coverage_ratio: Optional[float] = None
+    coverage_pct: Optional[float] = None
+    if clean_available_total is not None and clean_available_total > 0:
+        coverage_ratio = round(min(1.0, usable / float(clean_available_total)), 4)
+        coverage_pct = round(coverage_ratio * 100.0, 1)
+
+    is_partial_extraction = False
+    if clean_available_total is not None and clean_available_total > usable:
+        if (
+            (usable < low_threshold and clean_available_total >= low_threshold)
+            or (usable < moderate_threshold and clean_available_total >= moderate_threshold)
+            or (
+                clean_available_total >= partial_min_advertised
+                and usable < MAX_REVIEWS_PER_CALL
+                and coverage_ratio is not None
+                and coverage_ratio < partial_coverage_threshold
+            )
+        ):
+            is_partial_extraction = True
+
+    if usable < min_reviews_for_score:
+        score_status = "suppressed"
+    elif usable < low_threshold or is_partial_extraction:
+        score_status = "qualified"
     else:
-        return {
-            "is_risky": False,
-            "level": "Low",
-            "warning": None,
-        }
+        score_status = "full"
+
+    excl_suffix = (
+        f" ({excl_total} duplicate/invalid item(s) excluded.)"
+        if excl_total > 0
+        else ""
+    )
+
+    if is_partial_extraction:
+        if usable == 0:
+            is_risky = True
+            level = "High"
+            warning_code = "PARTIAL_EXTRACTION_NO_USABLE"
+            warning = (
+                f"Partial extraction: 0 unique usable reviews analyzed out of {clean_available_total} "
+                f"advertised on the page{excl_suffix or '.'}"
+            )
+        elif usable < low_threshold:
+            is_risky = True
+            level = "High"
+            warning_code = "PARTIAL_EXTRACTION_LOW_SAMPLE"
+            warning = (
+                f"Partial extraction: only {usable} unique usable review(s) analyzed out of "
+                f"{clean_available_total} advertised ({coverage_pct}% coverage). "
+                f"Load more visible reviews for reliable scoring.{excl_suffix}"
+            )
+        else:
+            is_risky = True
+            level = "Moderate"
+            warning_code = "PARTIAL_EXTRACTION"
+            warning = (
+                f"Partial extraction: {usable} unique usable reviews analyzed out of "
+                f"{clean_available_total} advertised ({coverage_pct}% coverage). "
+                f"Results reflect only the visible sample.{excl_suffix}"
+            )
+    elif usable == 0:
+        is_risky = True
+        level = "High"
+        if excl_total > 0:
+            warning_code = "NO_USABLE_REVIEWS"
+            warning = (
+                f"No unique usable reviews remain after excluding {excl_total} duplicate or invalid item(s)."
+            )
+        else:
+            warning_code = "NO_REVIEWS"
+            warning = "Very few reviews. High risk of fabricated ratings or insufficient track record."
+    elif usable < low_threshold:
+        is_risky = True
+        level = "High"
+        warning_code = "INSUFFICIENT_REVIEWS" if usable < min_reviews_for_score else "LOW_SAMPLE_SIZE"
+        if excl_total > 0:
+            warning = (
+                f"Only {usable} unique usable review(s) remain after excluding {excl_total} duplicate or "
+                f"invalid item(s). Too few reviews for confident scoring."
+            )
+        else:
+            warning = "Very few reviews. High risk of fabricated ratings or insufficient track record."
+    elif usable < moderate_threshold:
+        is_risky = True
+        level = "Moderate"
+        warning_code = "LOW_SAMPLE_SIZE"
+        if excl_total > 0:
+            warning = (
+                f"Limited unique usable sample: {usable} reviews analyzed "
+                f"({excl_total} duplicate/invalid item(s) excluded)."
+            )
+        else:
+            warning = "Limited review sample size."
+    else:
+        is_risky = False
+        level = "Low"
+        warning_code = "SUFFICIENT_SAMPLE"
+        warning = None
+
+    return {
+        "is_risky": is_risky,
+        "level": level,
+        "warning_code": warning_code,
+        "warning": warning,
+        "analyzed_count": usable,
+        "raw_count": raw_total,
+        "excluded_count": excl_total,
+        "excluded_artifact_count": max(0, int(excluded_artifact_count)),
+        "excluded_invalid_count": max(0, int(excluded_invalid_count)),
+        "available_total": clean_available_total,
+        "coverage_ratio": coverage_ratio,
+        "coverage_pct": coverage_pct,
+        "is_partial_extraction": is_partial_extraction,
+        "score_status": score_status,
+        "min_reviews_for_score": min_reviews_for_score,
+        "min_reviews_for_reliability": low_threshold,
+        "moderate_threshold": moderate_threshold,
+    }
+
+
+def build_summary_explanations(
+    *,
+    usable_results: list[dict[str, Any]],
+    analyzed_count: int,
+    excluded_count: int,
+    volume_risk: dict[str, Any],
+    near_duplicate_count: int,
+    duplicate_group_count: int,
+    signals: dict[str, Any],
+    metadata_summary: dict[str, Any],
+    product_score_breakdown: dict[str, Any],
+    seller_confidence: Optional[float],
+    has_seller_dissonance: bool = False,
+) -> list[dict[str, Any]]:
+    """Build deterministic product-summary explanations from observed outputs only.
+
+    Explicitly separates model classifier counts, uncertainty/attribution gaps,
+    observed batch signals, missing-data neutrality notes, and metadata indicators,
+    avoiding definitive fake/genuine claims.
+    """
+    explanations: list[dict[str, Any]] = []
+
+    suspicious_count = sum(1 for r in usable_results if r.get("label") == "suspicious")
+    uncertain_count = sum(1 for r in usable_results if r.get("label") == "uncertain")
+    genuine_count = sum(1 for r in usable_results if r.get("label") == "genuine")
+    attr_unavail_count = sum(
+        1 for r in usable_results if r.get("feature_attribution_status") == "unavailable"
+    )
+
+    if analyzed_count > 0:
+        explanations.append({
+            "reason_code": "SUMMARY_MODEL_CLASSIFICATION",
+            "category": "model_prediction",
+            "evidence_source": "model_classifier",
+            "severity": "warning" if suspicious_count > 0 else "info",
+            "text": (
+                f"Text classifier flagged {suspicious_count} of {analyzed_count} usable reviews "
+                f"as suspicious, {genuine_count} as genuine, and {uncertain_count} as uncertain "
+                f"(probabilistic text patterns, not definitive proof)."
+            ),
+            "metrics": {
+                "analyzed_count": analyzed_count,
+                "suspicious_count": suspicious_count,
+                "genuine_count": genuine_count,
+                "uncertain_count": uncertain_count,
+            },
+        })
+    else:
+        explanations.append({
+            "reason_code": "SUMMARY_NO_USABLE_REVIEWS",
+            "category": "volume_coverage",
+            "evidence_source": "coverage_check",
+            "severity": "warning",
+            "text": "No unique usable reviews were available for model classification.",
+            "metrics": {"analyzed_count": 0, "excluded_count": excluded_count},
+        })
+
+    if uncertain_count > 0:
+        explanations.append({
+            "reason_code": "SUMMARY_MODEL_UNCERTAINTY",
+            "category": "uncertainty",
+            "evidence_source": "uncertainty_gate",
+            "severity": "caution",
+            "text": (
+                f"{uncertain_count} review(s) were marked uncertain due to borderline probabilities, "
+                f"short length, out-of-domain vocabulary, or unavailable calibration."
+            ),
+            "metrics": {"uncertain_count": uncertain_count, "analyzed_count": analyzed_count},
+        })
+
+    if attr_unavail_count > 0:
+        explanations.append({
+            "reason_code": "SUMMARY_ATTRIBUTION_UNAVAILABLE",
+            "category": "uncertainty",
+            "evidence_source": "model_attribution",
+            "severity": "caution",
+            "text": (
+                f"Model feature attribution was unavailable for {attr_unavail_count} review(s); "
+                f"relying on prediction outputs and observed batch signals."
+            ),
+            "metrics": {"feature_attribution_unavailable_count": attr_unavail_count},
+        })
+
+    # Composite product score status
+    score_val = product_score_breakdown.get("score")
+    caps_applied = product_score_breakdown.get("caps_applied") or []
+    if score_val is None:
+        explanations.append({
+            "reason_code": "SUMMARY_SCORE_UNAVAILABLE",
+            "category": "volume_coverage",
+            "evidence_source": "multi_factor_heuristic",
+            "severity": "warning",
+            "text": str(
+                product_score_breakdown.get("unavailable_reason")
+                or "Composite product score is unavailable due to insufficient evidence."
+            ),
+            "metrics": {"sample_size": analyzed_count},
+        })
+    elif caps_applied:
+        explanations.append({
+            "reason_code": "SUMMARY_SCORE_QUALIFIED",
+            "category": "observed_signal",
+            "evidence_source": "multi_factor_heuristic",
+            "severity": "caution",
+            "text": (
+                f"Heuristic composite score is {score_val}/100 (qualified due to sample size or "
+                f"partial extraction coverage; not a probability of product authenticity)."
+            ),
+            "metrics": {"score": score_val, "caps_applied": list(caps_applied)},
+        })
+    else:
+        explanations.append({
+            "reason_code": "SUMMARY_SCORE_HEURISTIC",
+            "category": "observed_signal",
+            "evidence_source": "multi_factor_heuristic",
+            "severity": "info",
+            "text": (
+                f"Heuristic composite score is {score_val}/100 across {analyzed_count} usable reviews "
+                f"(summarizes observed text and metadata signals, not definitive proof)."
+            ),
+            "metrics": {
+                "score": score_val,
+                "factor_coverage_pct": product_score_breakdown.get("coverage", {}).get("factor_coverage_pct"),
+            },
+        })
+
+    # Volume & coverage warning
+    if volume_risk.get("is_risky") or excluded_count > 0:
+        w_code = volume_risk.get("warning_code") or "LOW_SAMPLE_SIZE"
+        w_text = volume_risk.get("warning") or (
+            f"{excluded_count} duplicate/invalid item(s) excluded; {analyzed_count} usable reviews analyzed."
+        )
+        explanations.append({
+            "reason_code": f"SUMMARY_{w_code}",
+            "category": "volume_coverage",
+            "evidence_source": "coverage_check",
+            "severity": "warning" if volume_risk.get("level") == "High" else "caution",
+            "text": w_text,
+            "metrics": {
+                "analyzed_count": analyzed_count,
+                "excluded_count": excluded_count,
+                "available_total": volume_risk.get("available_total"),
+                "is_partial_extraction": volume_risk.get("is_partial_extraction"),
+            },
+        })
+
+    # Observed batch heuristic signals
+    if near_duplicate_count > 0:
+        explanations.append({
+            "reason_code": "SUMMARY_NEAR_DUPLICATES_DETECTED",
+            "category": "observed_signal",
+            "evidence_source": "batch_heuristic",
+            "severity": "warning",
+            "text": (
+                f"Detected {near_duplicate_count} review(s) across {duplicate_group_count} "
+                f"near-duplicate cluster(s) (excluding DOM extraction artifacts)."
+            ),
+            "metrics": {
+                "near_duplicate_count": near_duplicate_count,
+                "duplicate_group_count": duplicate_group_count,
+            },
+        })
+
+    rating_sig = signals.get("rating_distribution") or {}
+    if rating_sig.get("availability") == "available":
+        r_val = rating_sig.get("value")
+        if r_val is not None and float(r_val) < 0.75:
+            explanations.append({
+                "reason_code": "SUMMARY_RATING_SKEW_OBSERVED",
+                "category": "observed_signal",
+                "evidence_source": "batch_heuristic",
+                "severity": "caution",
+                "text": (
+                    "Observed star ratings show elevated concentration toward extreme ratings "
+                    "(supporting signal only, not standalone proof)."
+                ),
+                "metrics": {"rating_distribution_value": r_val},
+            })
+    else:
+        explanations.append({
+            "reason_code": "SUMMARY_MISSING_RATINGS",
+            "category": "missing_evidence",
+            "evidence_source": "missing_data_audit",
+            "severity": "info",
+            "text": "Rating distribution signal unavailable (missing or sparse ratings); unavailable ratings are not treated as negative evidence.",
+            "metrics": {"availability": "unavailable"},
+        })
+
+    burst_sig = signals.get("review_bursts") or {}
+    if burst_sig.get("availability") == "available":
+        b_val = burst_sig.get("value")
+        if b_val is not None and float(b_val) < 0.75:
+            explanations.append({
+                "reason_code": "SUMMARY_REVIEW_BURSTS_OBSERVED",
+                "category": "observed_signal",
+                "evidence_source": "batch_heuristic",
+                "severity": "caution",
+                "text": (
+                    "Temporal clustering observed across review dates "
+                    "(could reflect promotional events or coordinated posting; not standalone proof)."
+                ),
+                "metrics": {"review_bursts_value": b_val},
+            })
+    else:
+        explanations.append({
+            "reason_code": "SUMMARY_MISSING_DATES",
+            "category": "missing_evidence",
+            "evidence_source": "missing_data_audit",
+            "severity": "info",
+            "text": "Temporal burst signal unavailable (missing or sparse valid dates); unavailable dates are not treated as negative evidence.",
+            "metrics": {"availability": "unavailable"},
+        })
+
+    promo_sig = signals.get("repeated_promotional_wording") or {}
+    if promo_sig.get("availability") == "available":
+        p_val = promo_sig.get("value")
+        if p_val is not None and float(p_val) < 0.75:
+            explanations.append({
+                "reason_code": "SUMMARY_PROMO_WORDING_OBSERVED",
+                "category": "observed_signal",
+                "evidence_source": "batch_heuristic",
+                "severity": "caution",
+                "text": "Repeated promotional phrases appeared across multiple reviews.",
+                "metrics": {"repeated_promotional_wording_value": p_val},
+            })
+
+    spec_sig = signals.get("review_specificity") or {}
+    if spec_sig.get("availability") == "available":
+        s_val = spec_sig.get("value")
+        if s_val is not None and float(s_val) < 0.55:
+            explanations.append({
+                "reason_code": "SUMMARY_LOW_SPECIFICITY_OBSERVED",
+                "category": "observed_signal",
+                "evidence_source": "batch_heuristic",
+                "severity": "caution",
+                "text": "Reviews contain limited concrete product specifications or usage details (not standalone proof of deception).",
+                "metrics": {"review_specificity_value": s_val},
+            })
+
+    # Metadata & missing metadata provenance
+    seller_meta = metadata_summary.get("seller") or {}
+    if seller_meta.get("availability") != "available":
+        explanations.append({
+            "reason_code": "SUMMARY_MISSING_SELLER_EVIDENCE",
+            "category": "missing_evidence",
+            "evidence_source": "missing_data_audit",
+            "severity": "info",
+            "text": "Documented seller rating metadata is unavailable; seller trust is never inferred from seller name alone.",
+            "metrics": {"seller_provenance": seller_meta.get("provenance")},
+        })
+    elif has_seller_dissonance:
+        explanations.append({
+            "reason_code": "SUMMARY_SELLER_DISSONANCE",
+            "category": "metadata",
+            "evidence_source": "metadata_indicator",
+            "severity": "warning",
+            "text": f"Seller confidence ({seller_confidence}/100) conflicts sharply with positive review ratings or scores.",
+            "metrics": {"seller_confidence": seller_confidence},
+        })
+
+    vp_meta = metadata_summary.get("verified_purchase") or {}
+    if analyzed_count > 0 and vp_meta.get("unknown_count") == analyzed_count:
+        explanations.append({
+            "reason_code": "SUMMARY_MISSING_VERIFIED_STATUS",
+            "category": "missing_evidence",
+            "evidence_source": "missing_data_audit",
+            "severity": "info",
+            "text": "Verified purchase status is unknown across analyzed reviews and treated neutrally.",
+            "metrics": {"unknown_count": vp_meta.get("unknown_count")},
+        })
+
+    media_meta = metadata_summary.get("media") or {}
+    if analyzed_count > 0 and media_meta.get("unknown_count") == analyzed_count:
+        explanations.append({
+            "reason_code": "SUMMARY_MISSING_MEDIA_METADATA",
+            "category": "missing_evidence",
+            "evidence_source": "missing_data_audit",
+            "severity": "info",
+            "text": "Customer photo/video attachment metadata is unknown across analyzed reviews and treated neutrally.",
+            "metrics": {"unknown_count": media_meta.get("unknown_count")},
+        })
+
+    return explanations
 
 
 def compute_reliability(
     reviews: list[dict[str, Any]],
     results: list[dict[str, Any]],
     seller_info: Optional[Any] = None,
+    available_total: Optional[int] = None,
 ) -> dict[str, Any]:
     """Compute aggregate reliability score, label, and insights for a collection of reviews.
 
@@ -1070,16 +1535,20 @@ def compute_reliability(
             "seller_confidence": Optional[float]
         }
     """
-    artifact_flags = identify_extraction_artifacts(reviews)
-    unique_reviews = [r for r, is_art in zip(reviews, artifact_flags) if not is_art]
-    unique_results = [
-        res for idx, res in enumerate(results)
-        if idx >= len(artifact_flags) or not artifact_flags[idx]
-    ]
-
+    unique_reviews, unique_results, excluded_artifact_count, excluded_invalid_count = (
+        _partition_usable_reviews(reviews, results)
+    )
+    excluded_count = excluded_artifact_count + excluded_invalid_count
     total = len(unique_reviews)
     seller_confidence = _extract_seller_confidence(seller_info)
-    volume_risk = _compute_volume_risk(total)
+    volume_risk = _compute_volume_risk(
+        total,
+        raw_count=len(reviews),
+        excluded_count=excluded_count,
+        excluded_artifact_count=excluded_artifact_count,
+        excluded_invalid_count=excluded_invalid_count,
+        available_total=available_total,
+    )
 
     if total == 0:
         empty_rating_sig = analyze_rating_distribution([])
@@ -1095,28 +1564,54 @@ def compute_reliability(
             review_bursts_signal=empty_burst_sig,
             rating_coverage_pct=0.0,
             date_coverage_pct=0.0,
+            available_total=volume_risk["available_total"],
+            is_partial_extraction=volume_risk["is_partial_extraction"],
+        )
+        empty_insights = (
+            [volume_risk["warning"]]
+            if volume_risk["warning"]
+            else ["No reviews provided to evaluate reliability."]
+        )
+        empty_signals = {
+            "rating_distribution": empty_rating_sig,
+            "review_bursts": empty_burst_sig,
+            "repeated_promotional_wording": empty_promo_sig,
+            "review_specificity": empty_spec_sig,
+        }
+        empty_metadata_summary = summarize_supporting_metadata([], seller_info=seller_info)
+        empty_summary_explanations = build_summary_explanations(
+            usable_results=[],
+            analyzed_count=0,
+            excluded_count=excluded_count,
+            volume_risk=volume_risk,
+            near_duplicate_count=0,
+            duplicate_group_count=0,
+            signals=empty_signals,
+            metadata_summary=empty_metadata_summary,
+            product_score_breakdown=empty_score_breakdown,
+            seller_confidence=seller_confidence,
+            has_seller_dissonance=False,
         )
         return {
             "reliability_score": 0,
             "reliability_label": "Not enough data",
-            "insights": ["No reviews provided to evaluate reliability."],
+            "insights": empty_insights,
             "product_genuineness_score": empty_score_breakdown["score"],
             "product_genuineness_label": empty_score_breakdown["label"],
             "media_review_count": 0,
             "media_review_pct": 0.0,
+            "analyzed_count": 0,
+            "excluded_count": excluded_count,
+            "available_total": volume_risk["available_total"],
             "volume_risk": volume_risk,
             "seller_confidence": seller_confidence,
             "near_duplicate_count": 0,
             "near_duplicate_groups": [],
             "near_duplicate_matches": [],
-            "signals": {
-                "rating_distribution": empty_rating_sig,
-                "review_bursts": empty_burst_sig,
-                "repeated_promotional_wording": empty_promo_sig,
-                "review_specificity": empty_spec_sig,
-            },
-            "metadata_summary": summarize_supporting_metadata([], seller_info=seller_info),
+            "signals": empty_signals,
+            "metadata_summary": empty_metadata_summary,
             "product_score_breakdown": empty_score_breakdown,
+            "summary_explanations": empty_summary_explanations,
         }
 
     texts = [str(r.get("text", "")) for r in unique_reviews]
@@ -1269,6 +1764,8 @@ def compute_reliability(
         review_bursts_signal=burst_sig,
         rating_coverage_pct=rating_coverage_pct,
         date_coverage_pct=date_coverage_pct,
+        available_total=volume_risk["available_total"],
+        is_partial_extraction=volume_risk["is_partial_extraction"],
     )
     product_genuineness_score = product_score_breakdown["score"]
     product_genuineness_label = product_score_breakdown["label"]
@@ -1291,9 +1788,10 @@ def compute_reliability(
         reliability_label = "Low"
 
     # Check seller confidence dissonance
+    has_seller_dissonance = False
     if seller_confidence is not None:
         valid_ratings = []
-        for r in reviews:
+        for r in unique_reviews:
             val = r.get("rating")
             if val is not None:
                 try:
@@ -1311,6 +1809,7 @@ def compute_reliability(
                 or (product_genuineness_score is not None and product_genuineness_score >= 70.0)
             )
             if has_high_praise:
+                has_seller_dissonance = True
                 seller_stars = f"{seller_confidence / 20.0:.1f}"
                 all_insights.append(
                     f"Seller dissonance detected: poor seller rating ({seller_stars}/5) "
@@ -1318,6 +1817,25 @@ def compute_reliability(
                 )
 
     metadata_summary = summarize_supporting_metadata(unique_reviews, seller_info=seller_info)
+    signals_dict = {
+        "rating_distribution": rating_sig,
+        "review_bursts": burst_sig,
+        "repeated_promotional_wording": promo_sig,
+        "review_specificity": spec_sig,
+    }
+    summary_explanations = build_summary_explanations(
+        usable_results=unique_results,
+        analyzed_count=total,
+        excluded_count=excluded_count,
+        volume_risk=volume_risk,
+        near_duplicate_count=dup_report["duplicate_review_count"],
+        duplicate_group_count=dup_report["duplicate_group_count"],
+        signals=signals_dict,
+        metadata_summary=metadata_summary,
+        product_score_breakdown=product_score_breakdown,
+        seller_confidence=seller_confidence,
+        has_seller_dissonance=has_seller_dissonance,
+    )
 
     return {
         "reliability_score": reliability_score,
@@ -1327,17 +1845,16 @@ def compute_reliability(
         "product_genuineness_label": product_genuineness_label,
         "media_review_count": media_review_count,
         "media_review_pct": media_review_pct,
+        "analyzed_count": total,
+        "excluded_count": excluded_count,
+        "available_total": volume_risk["available_total"],
         "volume_risk": volume_risk,
         "seller_confidence": seller_confidence,
         "near_duplicate_count": dup_report["duplicate_review_count"],
         "near_duplicate_groups": dup_report["groups"],
         "near_duplicate_matches": dup_report["matches"],
-        "signals": {
-            "rating_distribution": rating_sig,
-            "review_bursts": burst_sig,
-            "repeated_promotional_wording": promo_sig,
-            "review_specificity": spec_sig,
-        },
+        "signals": signals_dict,
         "metadata_summary": metadata_summary,
         "product_score_breakdown": product_score_breakdown,
+        "summary_explanations": summary_explanations,
     }

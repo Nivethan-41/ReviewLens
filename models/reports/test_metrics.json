@@ -1,9 +1,107 @@
 {
-  "evaluation_timestamp": "2026-11-18T05:14:39.431533+00:00",
+  "status": "evaluated",
+  "evaluation_timestamp": "2026-12-14T18:08:55.116767+00:00",
+  "random_seed": 42,
   "model_version": "0.1.0",
+  "model_metadata": {
+    "classifier_name": "CalibratedClassifierCV",
+    "chosen_model": "LogisticRegression",
+    "calibration_status": "calibrated",
+    "calibration_method": "isotonic",
+    "calibration_source": null,
+    "held_out_test_used_for_calibration": false
+  },
+  "dataset_source": {
+    "test_path": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\test.csv",
+    "train_path": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\train.csv",
+    "val_path": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\val.csv",
+    "raw_source": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\raw\\sample_reviews.csv"
+  },
+  "split_sizes": {
+    "train": 96,
+    "val": 12,
+    "test": 12
+  },
+  "class_distribution": {
+    "train": {
+      "total": 96,
+      "genuine_0": 48,
+      "deceptive_1": 48,
+      "deceptive_pct": 50.0
+    },
+    "val": {
+      "total": 12,
+      "genuine_0": 6,
+      "deceptive_1": 6,
+      "deceptive_pct": 50.0
+    },
+    "test": {
+      "total": 12,
+      "genuine_0": 6,
+      "deceptive_1": 6,
+      "deceptive_pct": 50.0
+    }
+  },
+  "leakage_audit": {
+    "split_sizes": {
+      "train": 96,
+      "val": 12,
+      "test": 12
+    },
+    "class_distribution": {
+      "train": {
+        "total": 96,
+        "genuine_0": 48,
+        "deceptive_1": 48,
+        "deceptive_pct": 50.0
+      },
+      "val": {
+        "total": 12,
+        "genuine_0": 6,
+        "deceptive_1": 6,
+        "deceptive_pct": 50.0
+      },
+      "test": {
+        "total": 12,
+        "genuine_0": 6,
+        "deceptive_1": 6,
+        "deceptive_pct": 50.0
+      }
+    },
+    "within_split_normalized_duplicates": {
+      "train": 0,
+      "val": 0,
+      "test": 0
+    },
+    "exact_text_overlap": {
+      "train_val": 0,
+      "train_test": 0,
+      "val_test": 0
+    },
+    "normalized_text_overlap": {
+      "train_val": 0,
+      "train_test": 0,
+      "val_test": 0
+    },
+    "near_duplicate_threshold": 0.85,
+    "near_duplicate_test_matches": {
+      "train_test": 12,
+      "val_test": 2
+    },
+    "group_columns_present": [],
+    "group_overlap": "unavailable_no_group_column",
+    "leakage_risk_flags": [
+      "small_held_out_test_set",
+      "no_product_or_reviewer_group_column",
+      "near_duplicate_or_template_similarity_across_splits"
+    ]
+  },
+  "roc_score_source": "predict_proba",
   "test_sample_count": 12,
   "metrics": {
     "accuracy": 1.0,
+    "macro_precision": 1.0,
+    "macro_recall": 1.0,
     "macro_f1": 1.0,
     "roc_auc": 1.0,
     "per_class": {
@@ -37,8 +135,60 @@
       "tp": 6
     }
   },
+  "uncertain_coverage": {
+    "total_evaluated": 12,
+    "threshold_lower": 0.45,
+    "threshold_upper": 0.55,
+    "uncertain_count": 0,
+    "uncertain_rate": 0.0,
+    "confident_count": 12,
+    "confident_coverage": 1.0,
+    "uncertainty_reason_counts": {},
+    "uncertain_ground_truth_breakdown": {
+      "genuine_0": 0,
+      "deceptive_1": 0
+    },
+    "confident_subset_metrics": {
+      "accuracy": 1.0,
+      "macro_precision": 1.0,
+      "macro_recall": 1.0,
+      "macro_f1": 1.0,
+      "roc_auc": 1.0,
+      "per_class": {
+        "genuine_0": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 6
+        },
+        "deceptive_1": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 6
+        }
+      },
+      "confusion_matrix": {
+        "matrix": [
+          [
+            6,
+            0
+          ],
+          [
+            0,
+            6
+          ]
+        ],
+        "tn": 6,
+        "fp": 0,
+        "fn": 0,
+        "tp": 6
+      }
+    }
+  },
   "artifacts": {
     "confusion_matrix_png": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\models\\reports\\confusion_matrix.png",
-    "roc_curve_png": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\models\\reports\\roc_curve.png"
+    "roc_curve_png": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\models\\reports\\roc_curve.png",
+    "evaluation_report_md": "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\models\\reports\\evaluation_report.md"
   }
 }

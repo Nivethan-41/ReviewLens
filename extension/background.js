@@ -202,12 +202,46 @@ async function handleAnalyzeRequest(message) {
     };
   }
 
+  // Strip query parameters, hash, and credentials from page_url; whitelist review/seller fields
+  let sanitizedUrl = "";
+  if (typeof pageUrl === "string" && pageUrl.trim()) {
+    try {
+      const parsed = new URL(pageUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        sanitizedUrl = `${parsed.origin}${parsed.pathname}`;
+      } else if (parsed.protocol === "file:") {
+        sanitizedUrl = `file://${parsed.pathname}`;
+      }
+    } catch (_) {
+      sanitizedUrl = "";
+    }
+  }
+
+  const sanitizedReviews = reviews.map((r) => ({
+    id: r && r.id ? String(r.id) : null,
+    text: r && typeof r.text === "string" ? r.text : "",
+    rating: r && typeof r.rating === "number" ? r.rating : null,
+    date: r && typeof r.date === "string" ? r.date : null,
+    has_images: r && typeof r.has_images === "boolean" ? r.has_images : null,
+    has_video: r && typeof r.has_video === "boolean" ? r.has_video : null,
+    verified_purchase: r && typeof r.verified_purchase === "boolean" ? r.verified_purchase : null,
+  }));
+
+  let sanitizedSeller = null;
+  if (sellerInfo && typeof sellerInfo === "object") {
+    sanitizedSeller = {
+      name: typeof sellerInfo.name === "string" ? sellerInfo.name : null,
+      rating: typeof sellerInfo.rating === "number" ? sellerInfo.rating : null,
+      platform: typeof sellerInfo.platform === "string" ? sellerInfo.platform : null,
+    };
+  }
+
   // Send payload to FastAPI backend POST /analyze
   const endpoint = `${API_BASE_URL}/analyze`;
   const payload = {
-    page_url: pageUrl,
-    reviews: reviews,
-    seller_info: sellerInfo,
+    page_url: sanitizedUrl || null,
+    reviews: sanitizedReviews,
+    seller_info: sanitizedSeller,
   };
 
   let response;

@@ -101,6 +101,7 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
         "near_duplicate_groups",
         "near_duplicate_matches",
         "signals",
+        "metadata_summary",
     }
     assert set(summary.keys()) == expected_summary_keys
 

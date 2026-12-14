@@ -31,7 +31,11 @@ from ml.explain import (
     explain_review,
     inspect_calibration_status,
 )
-from ml.reliability import compute_reliability, identify_extraction_artifacts
+from ml.reliability import (
+    compute_reliability,
+    identify_extraction_artifacts,
+    normalize_bool_metadata,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +260,7 @@ class ModelService:
                     "near_duplicate_groups": reliability["near_duplicate_groups"],
                     "near_duplicate_matches": reliability["near_duplicate_matches"],
                     "signals": reliability["signals"],
+                    "metadata_summary": reliability["metadata_summary"],
                 },
             }
 
@@ -282,8 +287,9 @@ class ModelService:
             cleaned_item = dict(rev)
             cleaned_item["id"] = review_id
             cleaned_item["text"] = clean_text
-            cleaned_item["has_images"] = bool(rev.get("has_images", False))
-            cleaned_item["has_video"] = bool(rev.get("has_video", False))
+            cleaned_item["has_images"] = normalize_bool_metadata(rev.get("has_images"))
+            cleaned_item["has_video"] = normalize_bool_metadata(rev.get("has_video"))
+            cleaned_item["verified_purchase"] = normalize_bool_metadata(rev.get("verified_purchase"))
             cleaned_item["is_extraction_artifact"] = bool(artifact_flags[idx])
             cleaned_reviews.append(cleaned_item)
 
@@ -328,6 +334,7 @@ class ModelService:
                     top_k=3,
                     has_images=cleaned_item["has_images"],
                     has_video=cleaned_item["has_video"],
+                    verified_purchase=cleaned_item["verified_purchase"],
                     precomputed_cls=cls_info,
                 )
 
@@ -368,6 +375,7 @@ class ModelService:
             "near_duplicate_groups": reliability["near_duplicate_groups"],
             "near_duplicate_matches": reliability["near_duplicate_matches"],
             "signals": reliability["signals"],
+            "metadata_summary": reliability["metadata_summary"],
         }
 
         if sort_for_inspection:

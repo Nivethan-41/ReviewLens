@@ -36,16 +36,16 @@ class ReviewIn(BaseModel):
         description="Optional ISO 8601 date string when review was posted (e.g. '2026-10-01').",
     )
     has_images: Optional[bool] = Field(
-        default=False,
-        description="Optional flag indicating whether review includes customer photos.",
+        default=None,
+        description="Optional flag indicating whether review includes customer photos (null if unknown).",
     )
     has_video: Optional[bool] = Field(
-        default=False,
-        description="Optional flag indicating whether review includes customer video.",
+        default=None,
+        description="Optional flag indicating whether review includes customer video (null if unknown).",
     )
     verified_purchase: Optional[bool] = Field(
-        default=False,
-        description="Optional flag indicating whether review is from a verified/certified buyer.",
+        default=None,
+        description="Optional flag indicating whether review is from a verified/certified buyer (null if unknown).",
     )
 
     @field_validator("text")
@@ -238,6 +238,10 @@ class Summary(BaseModel):
     signals: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Structured explainable batch signals (rating_distribution, review_bursts, repeated_promotional_wording, review_specificity).",
+    )
+    metadata_summary: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Supporting metadata summary and provenance (media, verified_purchase, seller).",
     )
 
 

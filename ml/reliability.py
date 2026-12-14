@@ -23,6 +23,9 @@ from sklearn.metrics.pairwise import cosine_similarity
 from ml.config import (
     BURST_MAX_DAY_RATIO,
     BURST_WINDOW_DAYS,
+    MEDIA_REVIEW_WEIGHT,
+    MEDIA_TRUST_PROB_MULTIPLIER,
+    METADATA_MIN_COMBINED_PROB_MULTIPLIER,
     MIN_DATES_FOR_SIGNAL,
     MIN_RATINGS_FOR_SIGNAL,
     MIN_REVIEWS_FOR_PROMO_SIGNAL,
@@ -44,6 +47,7 @@ from ml.config import (
     RELIABILITY_WEIGHT_RATING_SKEW,
     RELIABILITY_WEIGHT_REVIEW_BURST,
     SPECIFICITY_TARGET_WORD_COUNT,
+    VERIFIED_PURCHASE_PROB_MULTIPLIER,
 )
 from ml.preprocess import clean_text
 
@@ -70,10 +74,15 @@ def _compute_non_suspicious_score(
     suspicious_mass = 0.0
 
     media_map: dict[str, bool] = {}
+    verified_map: dict[str, bool] = {}
     if reviews:
         for idx, r in enumerate(reviews):
             rid = str(r.get("id", f"r{idx + 1}"))
-            media_map[rid] = bool(r.get("has_images") or r.get("has_video"))
+            hi = normalize_bool_metadata(r.get("has_images"))
+            hv = normalize_bool_metadata(r.get("has_video"))
+            vp = normalize_bool_metadata(r.get("verified_purchase"))
+            media_map[rid] = (hi is True) or (hv is True)
+            verified_map[rid] = vp is True
 
     for idx, res in enumerate(results):
         label = str(res.get("label", "")).lower()
@@ -84,13 +93,19 @@ def _compute_non_suspicious_score(
 
         rid = str(res.get("id", f"r{idx + 1}"))
         has_media = media_map.get(rid, False)
+        is_verified = verified_map.get(rid, False)
 
-        # Authenticity boost for media-rich reviews
+        # Bounded weak supporting boost only when media or verification is explicitly True
         if has_media:
             if label not in ("suspicious", "deceptive"):
                 conf = min(1.0, conf * 1.25)
             else:
                 conf = max(0.5, conf * 0.75)
+        elif is_verified:
+            if label not in ("suspicious", "deceptive"):
+                conf = min(1.0, conf * 1.10)
+            else:
+                conf = max(0.5, conf * 0.90)
 
         if label in ("suspicious", "deceptive"):
             suspicious_mass += conf
@@ -818,36 +833,172 @@ def _compute_length_specificity_score(texts: list[str]) -> tuple[float, list[str
     return sig["value"], sig["evidence"]["insights"]
 
 
-def _extract_seller_confidence(seller_info: Any) -> Optional[float]:
-    """Compute seller confidence score (0-100) from seller rating out of 5.
+def normalize_bool_metadata(val: Any) -> Optional[bool]:
+    """Normalize optional boolean metadata preserving None for unknown or malformed values."""
+    if isinstance(val, bool):
+        return val
+    return None
 
-    Args:
-        seller_info: Seller info dict (with 'rating' or 'seller_rating') or numeric rating.
 
-    Returns:
-        Confidence score between 0.0 and 100.0, or None if unavailable.
+def evaluate_seller_metadata(seller_info: Any) -> dict[str, Any]:
+    """Evaluate seller metadata using only documented rating evidence.
+
+    Never infers trustworthiness from seller name alone, and treats missing,
+    out-of-range, boolean, or malformed values as unavailable.
     """
     if seller_info is None:
-        return None
+        return {
+            "availability": "unavailable",
+            "seller_confidence": None,
+            "rating": None,
+            "has_documented_evidence": False,
+            "provenance": "unavailable_missing",
+            "note": "Seller metadata not provided.",
+        }
 
     rating: Optional[float] = None
-    if isinstance(seller_info, (int, float)):
-        rating = float(seller_info)
+    has_name_only = False
+    malformed = False
+
+    if isinstance(seller_info, bool):
+        malformed = True
+    elif isinstance(seller_info, (int, float)):
+        num = float(seller_info)
+        if np.isfinite(num) and 0.0 <= num <= 5.0:
+            rating = num
+        else:
+            malformed = True
     elif isinstance(seller_info, dict):
-        val = seller_info.get("rating")
-        if val is None:
-            val = seller_info.get("seller_rating")
-        if val is not None:
+        raw_val = seller_info.get("rating")
+        if raw_val is None:
+            raw_val = seller_info.get("seller_rating")
+        if raw_val is None:
+            name_val = seller_info.get("name")
+            if isinstance(name_val, str) and name_val.strip():
+                has_name_only = True
+        elif isinstance(raw_val, bool):
+            malformed = True
+        else:
             try:
-                rating = float(val)
+                num = float(raw_val)
+                if np.isfinite(num) and 0.0 <= num <= 5.0:
+                    rating = num
+                else:
+                    malformed = True
             except (ValueError, TypeError):
-                rating = None
+                malformed = True
+    else:
+        malformed = True
 
-    if rating is None:
-        return None
+    if rating is not None:
+        conf = round((rating / 5.0) * 100.0, 1)
+        return {
+            "availability": "available",
+            "seller_confidence": conf,
+            "rating": round(rating, 2),
+            "has_documented_evidence": True,
+            "provenance": "documented_seller_rating",
+            "note": "Computed strictly from documented seller rating out of 5.0.",
+        }
 
-    rating = max(0.0, min(5.0, rating))
-    return round((rating / 5.0) * 100.0, 1)
+    if has_name_only:
+        return {
+            "availability": "unavailable",
+            "seller_confidence": None,
+            "rating": None,
+            "has_documented_evidence": False,
+            "provenance": "unavailable_name_only",
+            "note": "Seller name alone is never used to infer trustworthiness.",
+        }
+
+    if malformed:
+        return {
+            "availability": "unavailable",
+            "seller_confidence": None,
+            "rating": None,
+            "has_documented_evidence": False,
+            "provenance": "unavailable_malformed",
+            "note": "Seller metadata is malformed or out of bounds [0, 5].",
+        }
+
+    return {
+        "availability": "unavailable",
+        "seller_confidence": None,
+        "rating": None,
+        "has_documented_evidence": False,
+        "provenance": "unavailable_missing",
+        "note": "No documented seller rating available.",
+    }
+
+
+def _extract_seller_confidence(seller_info: Any) -> Optional[float]:
+    """Compute seller confidence score (0-100) from documented seller rating out of 5."""
+    return evaluate_seller_metadata(seller_info)["seller_confidence"]
+
+
+def summarize_supporting_metadata(
+    reviews: list[dict[str, Any]],
+    seller_info: Any = None,
+) -> dict[str, Any]:
+    """Summarize true, false, and unknown metadata counts and provenance without personal data."""
+    media_true = 0
+    media_false = 0
+    media_unknown = 0
+    verified_true = 0
+    verified_false = 0
+    verified_unknown = 0
+
+    for rev in reviews:
+        if not isinstance(rev, dict):
+            media_unknown += 1
+            verified_unknown += 1
+            continue
+
+        hi = normalize_bool_metadata(rev.get("has_images"))
+        hv = normalize_bool_metadata(rev.get("has_video"))
+        if hi is True or hv is True:
+            media_true += 1
+        elif hi is False and hv is False:
+            media_false += 1
+        else:
+            media_unknown += 1
+
+        vp = normalize_bool_metadata(rev.get("verified_purchase"))
+        if vp is True:
+            verified_true += 1
+        elif vp is False:
+            verified_false += 1
+        else:
+            verified_unknown += 1
+
+    verified_known = verified_true + verified_false
+    verified_pct_of_known = (
+        round((verified_true / float(verified_known)) * 100.0, 1)
+        if verified_known > 0
+        else None
+    )
+
+    seller_meta = evaluate_seller_metadata(seller_info)
+    return {
+        "media": {
+            "true_count": media_true,
+            "false_count": media_false,
+            "unknown_count": media_unknown,
+            "provenance": "review_dom_or_schema_media",
+            "prob_multiplier_when_true": MEDIA_TRUST_PROB_MULTIPLIER,
+        },
+        "verified_purchase": {
+            "true_count": verified_true,
+            "false_count": verified_false,
+            "unknown_count": verified_unknown,
+            "verified_pct_of_known": verified_pct_of_known,
+            "provenance": "platform_verified_badge",
+            "prob_multiplier_when_true": VERIFIED_PURCHASE_PROB_MULTIPLIER,
+        },
+        "seller": seller_meta,
+        "combined_prob_multiplier_floor": METADATA_MIN_COMBINED_PROB_MULTIPLIER,
+        "note": "Absence or unknown status of media/verification is never treated as proof of deception.",
+    }
 
 
 def _compute_volume_risk(total: int) -> dict[str, Any]:
@@ -949,6 +1100,7 @@ def compute_reliability(
                 "repeated_promotional_wording": analyze_repeated_promotional_wording([]),
                 "review_specificity": analyze_review_specificity([]),
             },
+            "metadata_summary": summarize_supporting_metadata([], seller_info=seller_info),
         }
 
     texts = [str(r.get("text", "")) for r in unique_reviews]
@@ -1023,9 +1175,11 @@ def compute_reliability(
         rev_id = str(rev.get("id", f"r{idx + 1}"))
         res = results_by_id.get(rev_id, unique_results[idx] if idx < len(unique_results) else {})
 
-        has_images = bool(rev.get("has_images", False))
-        has_video = bool(rev.get("has_video", False))
-        has_media = has_images or has_video
+        hi = normalize_bool_metadata(rev.get("has_images"))
+        hv = normalize_bool_metadata(rev.get("has_video"))
+        vp = normalize_bool_metadata(rev.get("verified_purchase"))
+        has_media = (hi is True) or (hv is True)
+        is_verified = vp is True
         if has_media:
             media_review_count += 1
 
@@ -1058,13 +1212,16 @@ def compute_reliability(
             # Notch up trust level for short and sweet reviews (20% reduction in deceptive prob)
             p_dec = max(0.0, p_dec * 0.80)
 
-        # Media Trust Multiplier: reduce deceptive prob by 25% and give higher weight
+        # Bounded weak metadata multipliers (only when explicitly True; False/None get 1.0)
+        mult = 1.0
         if has_media:
-            p_dec_adj = p_dec * 0.75
-            w = 1.5
-        else:
-            p_dec_adj = p_dec
-            w = 1.0
+            mult *= MEDIA_TRUST_PROB_MULTIPLIER
+        if is_verified:
+            mult *= VERIFIED_PURCHASE_PROB_MULTIPLIER
+        mult = max(METADATA_MIN_COMBINED_PROB_MULTIPLIER, mult)
+
+        p_dec_adj = p_dec * mult
+        w = MEDIA_REVIEW_WEIGHT if has_media else 1.0
 
         genuineness = 1.0 - p_dec_adj
         review_genuineness_scores.append(genuineness)
@@ -1131,6 +1288,8 @@ def compute_reliability(
                     f"conflicts sharply with high review praise."
                 )
 
+    metadata_summary = summarize_supporting_metadata(unique_reviews, seller_info=seller_info)
+
     return {
         "reliability_score": reliability_score,
         "reliability_label": reliability_label,
@@ -1150,4 +1309,5 @@ def compute_reliability(
             "repeated_promotional_wording": promo_sig,
             "review_specificity": spec_sig,
         },
+        "metadata_summary": metadata_summary,
     }

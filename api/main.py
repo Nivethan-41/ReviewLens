@@ -160,9 +160,9 @@ def analyze_reviews(payload: AnalyzeRequest, request: Request) -> AnalyzeRespons
                 "text": rev.text,
                 "rating": rev.rating,
                 "date": rev.date,
-                "has_images": getattr(rev, "has_images", False),
-                "has_video": getattr(rev, "has_video", False),
-                "verified_purchase": getattr(rev, "verified_purchase", False),
+                "has_images": getattr(rev, "has_images", None),
+                "has_video": getattr(rev, "has_video", None),
+                "verified_purchase": getattr(rev, "verified_purchase", None),
             }
             for rev in payload.reviews
         ]

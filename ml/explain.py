@@ -653,8 +653,9 @@ def explain_review(
     text: str,
     model_bundle: Any,
     top_k: int = 3,
-    has_images: bool = False,
-    has_video: bool = False,
+    has_images: Optional[bool] = None,
+    has_video: Optional[bool] = None,
+    verified_purchase: Optional[bool] = None,
     precomputed_cls: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Explain prediction for a review text by identifying language and style signals.
@@ -822,8 +823,8 @@ def explain_review(
     sanitized_reasons.sort(key=lambda r: abs(r["weight"]), reverse=True)
     final_reasons = sanitized_reasons[:top_k]
 
-    # If has_images or has_video is True on a genuine review, append a positive reason
-    if (has_images or has_video) and (label == "genuine" or predicted_class == 0):
+    # If has_images or has_video is explicitly True on a genuine review, append a weak media reason
+    if (has_images is True or has_video is True) and (label == "genuine" or predicted_class == 0):
         media_reason = {
             "type": "media",
             "text": "Customer photo/video attached (higher credibility signal)",
@@ -832,6 +833,16 @@ def explain_review(
         if not any(r.get("type") == "media" for r in final_reasons):
             final_reasons.append(media_reason)
 
+    # If verified_purchase is explicitly True on a genuine review, include as weak supporting signal
+    if verified_purchase is True and (label == "genuine" or predicted_class == 0) and len(final_reasons) < max(top_k, 3):
+        vp_text = "Verified purchase badge present (weak supporting signal)"
+        if not any(r.get("text") == vp_text for r in final_reasons):
+            final_reasons.append({
+                "type": "pattern",
+                "text": vp_text,
+                "weight": round(float(confidence) * 0.25, 4),
+            })
+
     return final_reasons
 
 
@@ -839,8 +850,9 @@ def explain_prediction(
     text: str,
     model_bundle: Any,
     top_k: int = 3,
-    has_images: bool = False,
-    has_video: bool = False,
+    has_images: Optional[bool] = None,
+    has_video: Optional[bool] = None,
+    verified_purchase: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Analyze a single review and return label, confidence, and readable reasons.
 
@@ -885,6 +897,7 @@ def explain_prediction(
         top_k=top_k,
         has_images=has_images,
         has_video=has_video,
+        verified_purchase=verified_purchase,
     )
 
     return {

@@ -92,6 +92,12 @@ MIN_REVIEWS_FOR_SPECIFICITY_SIGNAL: int = 3
 MAX_REVIEW_TEXT_LENGTH: int = 5000
 MAX_REVIEWS_PER_CALL: int = 200
 
+# Supporting Metadata Bounds (weak indicators; capped so text/model remain primary)
+MEDIA_TRUST_PROB_MULTIPLIER: float = 0.75
+VERIFIED_PURCHASE_PROB_MULTIPLIER: float = 0.90
+METADATA_MIN_COMBINED_PROB_MULTIPLIER: float = 0.70
+MEDIA_REVIEW_WEIGHT: float = 1.5
+
 # API and CORS Configuration
 API_HOST: str = "127.0.0.1"
 API_PORT: int = 8000

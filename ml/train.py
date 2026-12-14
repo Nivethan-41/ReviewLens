@@ -668,6 +668,9 @@ def calibrate_classifier(
 
     cal_metrics = {
         "chosen_method": best_method,
+        "calibration_source": "train_cv",
+        "calibration_val_selection_rows": int(len(y_val_arr)),
+        "held_out_test_used_for_calibration": False,
         "val_brier_score": round(best_brier, 4),
         "sigmoid_brier_score": round(brier_scores["sigmoid"], 4),
         "isotonic_brier_score": round(brier_scores["isotonic"], 4),
@@ -900,12 +903,17 @@ def train(
     ])
     final_pipeline.stylometric_stats_ = stylometric_stats
     final_pipeline.surrogate_model_ = surrogate_lr
+    final_pipeline.model_version_ = MODEL_VERSION
     final_pipeline.bundle_ = {
         "pipeline": final_pipeline,
         "stylometric_stats": stylometric_stats,
         "surrogate_model": surrogate_lr,
         "calibration_method": best_cal_method,
+        "calibration_source": "train_cv",
+        "calibration_val_selection_rows": len(y_val),
+        "held_out_test_used_for_calibration": False,
         "chosen_model": chosen_name,
+        "model_version": MODEL_VERSION,
     }
 
     # 10. Save model pipeline and features pipeline

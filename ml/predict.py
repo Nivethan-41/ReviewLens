@@ -19,10 +19,19 @@ from sklearn.pipeline import Pipeline
 from ml.config import (
     MAX_REVIEW_TEXT_LENGTH,
     MAX_REVIEWS_PER_CALL,
+    MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+    MIN_WORDS_FOR_CONFIDENT_PREDICTION,
     MODEL_PATH,
+    UNCERTAIN_LOWER,
+    UNCERTAIN_UPPER,
 )
-from ml.explain import classify_probability, explain_review
-from ml.reliability import compute_reliability
+from ml.explain import (
+    classify_probability,
+    classify_with_uncertainty,
+    explain_review,
+    inspect_calibration_status,
+)
+from ml.reliability import compute_reliability, identify_extraction_artifacts
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +129,7 @@ def sort_for_user_inspection(
             for rsn in item.get("reasons", [])
         )
         is_suspicious = 1 if item.get("label") == "suspicious" else 0
-        conf = float(item.get("confidence", 0.0))
+        conf = float(item.get("confidence") or 0.0)
         return (1 if has_media else 0, is_suspicious, conf)
 
     return sorted(results, key=_sort_key, reverse=True)
@@ -159,6 +168,9 @@ class ModelService:
         except Exception as e:
             raise RuntimeError(f"Failed to load model artifact from '{self.model_path}': {e}") from e
 
+        cal_info = inspect_calibration_status(self.pipeline)
+        self.calibration_status: str = cal_info["calibration_status"]
+        self.model_version: str = cal_info["model_version"]
         self._lock = threading.Lock()
 
     def analyze(
@@ -166,6 +178,10 @@ class ModelService:
         reviews: list[dict[str, Any]],
         seller_info: Optional[Any] = None,
         sort_for_inspection: bool = False,
+        threshold_lower: float = UNCERTAIN_LOWER,
+        threshold_upper: float = UNCERTAIN_UPPER,
+        min_words: int = MIN_WORDS_FOR_CONFIDENT_PREDICTION,
+        min_chars: int = MIN_CHARS_FOR_CONFIDENT_PREDICTION,
     ) -> dict[str, Any]:
         """Analyze a collection of reviews and produce prediction results with summary.
 
@@ -236,9 +252,14 @@ class ModelService:
                     "media_review_pct": reliability["media_review_pct"],
                     "volume_risk": reliability["volume_risk"],
                     "seller_confidence": reliability["seller_confidence"],
+                    "near_duplicate_count": reliability["near_duplicate_count"],
+                    "near_duplicate_groups": reliability["near_duplicate_groups"],
+                    "near_duplicate_matches": reliability["near_duplicate_matches"],
+                    "signals": reliability["signals"],
                 },
             }
 
+        artifact_flags = identify_extraction_artifacts(reviews)
         cleaned_reviews: list[dict[str, Any]] = []
         for idx, rev in enumerate(reviews):
             if not isinstance(rev, dict):
@@ -263,42 +284,41 @@ class ModelService:
             cleaned_item["text"] = clean_text
             cleaned_item["has_images"] = bool(rev.get("has_images", False))
             cleaned_item["has_video"] = bool(rev.get("has_video", False))
+            cleaned_item["is_extraction_artifact"] = bool(artifact_flags[idx])
             cleaned_reviews.append(cleaned_item)
 
         # Batch prediction with thread safety
         texts = [r["text"] for r in cleaned_reviews]
         with self._lock:
-            if hasattr(self.pipeline, "predict_proba"):
+            has_proba = hasattr(self.pipeline, "predict_proba")
+            if has_proba:
                 probs = self.pipeline.predict_proba(texts)
+                raw_preds = None
             else:
-                preds = self.pipeline.predict(texts)
-                probs = np.column_stack([1.0 - preds, preds])
+                probs = None
+                raw_preds = self.pipeline.predict(texts)
 
         results: list[dict[str, Any]] = []
         for idx, cleaned_item in enumerate(cleaned_reviews):
-            p_deceptive = float(probs[idx][1]) if probs.shape[1] > 1 else float(probs[idx][0])
+            p_deceptive: Optional[float] = None
+            predicted_raw: Optional[int] = None
+            if probs is not None:
+                p_deceptive = float(probs[idx][1]) if probs.shape[1] > 1 else float(probs[idx][0])
+            elif raw_preds is not None:
+                predicted_raw = int(raw_preds[idx])
 
-            # Indian consumer pattern adjustment:
-            # Short and sweet reviews (2 to 25 words) that are natural (not repetitive spam or all-caps)
-            # are authentic and common. If p_deceptive is borderline due to brevity, notch up the trust.
-            raw_t = cleaned_item["text"].strip()
-            w_cnt = len(raw_t.split())
-            t_lower = raw_t.lower()
-            has_hype_spam = any(
-                spam in t_lower
-                for spam in ["wow wow", "buy buy", "must buy must buy", "best ever best ever", "100% recommend"]
-            )
-            is_all_caps = len(raw_t) > 6 and raw_t.isupper()
-
-            if 2 <= w_cnt <= 25 and not has_hype_spam and not is_all_caps:
-                if p_deceptive < 0.65:
-                    p_deceptive = max(0.0, p_deceptive * 0.82)
-
-            label, confidence = classify_probability(
-                p_deceptive,
+            cls_info = classify_with_uncertainty(
+                text=cleaned_item["text"],
+                p_deceptive=p_deceptive,
+                model_bundle=self.pipeline,
+                predicted_raw=predicted_raw,
+                threshold_lower=threshold_lower,
+                threshold_upper=threshold_upper,
                 deceptive_label="suspicious",
                 genuine_label="genuine",
                 uncertain_label="uncertain",
+                min_words=min_words,
+                min_chars=min_chars,
             )
 
             with self._lock:
@@ -308,19 +328,25 @@ class ModelService:
                     top_k=3,
                     has_images=cleaned_item["has_images"],
                     has_video=cleaned_item["has_video"],
+                    precomputed_cls=cls_info,
                 )
 
             reasons = [{"type": reas["type"], "text": reas["text"]} for reas in raw_reasons]
 
             results.append({
                 "id": cleaned_item["id"],
-                "label": label,
-                "confidence": confidence,
+                "label": cls_info["label"],
+                "predicted_class": cls_info["predicted_class"],
+                "confidence": cls_info["confidence"],
+                "uncertainty_reason": cls_info["uncertainty_reason"],
+                "calibration_status": cls_info["calibration_status"],
+                "model_version": cls_info["model_version"],
                 "reasons": reasons,
             })
 
-        total = len(cleaned_reviews)
-        suspicious_count = sum(1 for res in results if res["label"] == "suspicious")
+        unique_results = [res for res, is_art in zip(results, artifact_flags) if not is_art]
+        total = len(unique_results)
+        suspicious_count = sum(1 for res in unique_results if res["label"] == "suspicious")
         suspicious_pct = round((suspicious_count / float(total)) * 100.0, 1) if total > 0 else 0.0
 
         reliability = compute_reliability(cleaned_reviews, results, seller_info=seller_info)
@@ -338,6 +364,10 @@ class ModelService:
             "media_review_pct": reliability["media_review_pct"],
             "volume_risk": reliability["volume_risk"],
             "seller_confidence": reliability["seller_confidence"],
+            "near_duplicate_count": reliability["near_duplicate_count"],
+            "near_duplicate_groups": reliability["near_duplicate_groups"],
+            "near_duplicate_matches": reliability["near_duplicate_matches"],
+            "signals": reliability["signals"],
         }
 
         if sort_for_inspection:

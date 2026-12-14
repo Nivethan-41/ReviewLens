@@ -11,16 +11,24 @@ from __future__ import annotations
 import argparse
 import logging
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import joblib
 import numpy as np
 import pandas as pd
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 
 from ml.config import (
+    MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+    MIN_WORDS_FOR_CONFIDENT_PREDICTION,
     MODEL_PATH,
+    MODEL_VERSION,
+    OOD_MIN_KNOWN_WORD_TOKENS,
+    OOD_MIN_NORM_TOKENS_FOR_CHECK,
+    OOD_MIN_VOCAB_COVERAGE,
     UNCERTAIN_LOWER,
     UNCERTAIN_UPPER,
 )
@@ -29,6 +37,7 @@ from ml.features import (
     StylometricFeatures,
     _to_text_list,
 )
+from ml.preprocess import normalize_for_tfidf
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +143,11 @@ def classify_probability(
     Returns:
         Tuple of (label, confidence), where confidence is in [0.5, 1.0].
     """
+    if not (0.0 <= threshold_lower <= threshold_upper <= 1.0):
+        raise ValueError(
+            f"Invalid uncertainty thresholds: [{threshold_lower}, {threshold_upper}]. Must satisfy 0.0 <= lower <= upper <= 1.0."
+        )
+
     p_clean = float(np.clip(p_deceptive, 0.0, 1.0))
     confidence = float(max(p_clean, 1.0 - p_clean))
 
@@ -145,6 +159,228 @@ def classify_probability(
         label = genuine_label
 
     return label, round(confidence, 4)
+
+
+_ALPHA_WORD_RE = re.compile(r"[A-Za-z]+")
+
+
+def _extract_word_vocabulary(pipeline: Any) -> Optional[set[str]]:
+    """Extract fitted word TF-IDF vocabulary set from a Pipeline if available."""
+    try:
+        features = pipeline.named_steps.get("features") if hasattr(pipeline, "named_steps") else None
+        if features is None:
+            return None
+        union = features.named_steps.get("features") if hasattr(features, "named_steps") else features
+        transformer_list = getattr(union, "transformer_list", None)
+        if not transformer_list:
+            return None
+        for name, transformer in transformer_list:
+            if name == "word_tfidf" and hasattr(transformer, "vocabulary_"):
+                return set(transformer.vocabulary_.keys())
+    except Exception:
+        return None
+    return None
+
+
+def inspect_calibration_status(model_bundle: Any) -> dict[str, Any]:
+    """Inspect whether a loaded model bundle provides valid calibrated probabilities.
+
+    Calibrated probabilities are accepted only when backed by CalibratedClassifierCV
+    (cross-validation within training data or a disjoint calibration split), and
+    explicitly rejected if tagged as fitted on a held-out test set.
+
+    Returns:
+        Dictionary with 'calibration_status' ('calibrated' | 'uncalibrated' | 'unavailable'),
+        'calibration_method', 'calibration_source', and 'model_version'.
+    """
+    pipeline: Any = model_bundle
+    bundle: dict[str, Any] = {}
+    if isinstance(model_bundle, dict):
+        pipeline = model_bundle.get("pipeline", model_bundle.get("model"))
+        bundle = model_bundle
+    elif hasattr(model_bundle, "bundle_") and isinstance(model_bundle.bundle_, dict):
+        bundle = model_bundle.bundle_
+
+    model_version = str(bundle.get("model_version") or getattr(pipeline, "model_version_", None) or MODEL_VERSION)
+    calibration_source = bundle.get("calibration_source")
+    calibration_method = bundle.get("calibration_method")
+
+    classifier = (
+        pipeline.named_steps.get("classifier")
+        if hasattr(pipeline, "named_steps")
+        else pipeline
+    )
+
+    if isinstance(classifier, CalibratedClassifierCV) or hasattr(classifier, "calibrated_classifiers_"):
+        if calibration_source == "held_out_test":
+            status = "uncalibrated"
+        else:
+            status = "calibrated"
+            if not calibration_method and hasattr(classifier, "method"):
+                calibration_method = getattr(classifier, "method", None)
+    elif hasattr(pipeline, "predict_proba"):
+        status = "uncalibrated"
+    else:
+        status = "unavailable"
+
+    return {
+        "calibration_status": status,
+        "calibration_method": calibration_method,
+        "calibration_source": calibration_source,
+        "model_version": model_version,
+    }
+
+
+def assess_text_uncertainty(
+    text: Any,
+    pipeline: Any = None,
+    min_words: int = MIN_WORDS_FOR_CONFIDENT_PREDICTION,
+    min_chars: int = MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+    ood_min_known_tokens: int = OOD_MIN_KNOWN_WORD_TOKENS,
+    ood_min_vocab_coverage: float = OOD_MIN_VOCAB_COVERAGE,
+    ood_min_norm_tokens: int = OOD_MIN_NORM_TOKENS_FOR_CHECK,
+) -> Optional[str]:
+    """Assess whether text is empty/invalid, too short, or out-of-domain for confident scoring.
+
+    Returns:
+        Uncertainty reason code ('empty_or_invalid_text', 'short_text',
+        'out_of_domain_text') or None if the text passes checks.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return "empty_or_invalid_text"
+
+    stripped = text.strip()
+    alpha_words = _ALPHA_WORD_RE.findall(stripped)
+    if not alpha_words:
+        return "empty_or_invalid_text"
+
+    if len(alpha_words) < min_words or len(stripped) < min_chars:
+        return "short_text"
+
+    vocab = _extract_word_vocabulary(pipeline)
+    if vocab is not None:
+        norm_tokens = normalize_for_tfidf(stripped).split()
+        if len(norm_tokens) >= ood_min_norm_tokens:
+            known_count = sum(1 for tok in norm_tokens if tok in vocab)
+            coverage = known_count / float(len(norm_tokens))
+            if known_count < ood_min_known_tokens or coverage < ood_min_vocab_coverage:
+                return "out_of_domain_text"
+
+    return None
+
+
+def classify_with_uncertainty(
+    text: Any,
+    p_deceptive: Optional[float],
+    model_bundle: Any = None,
+    predicted_raw: Optional[int] = None,
+    threshold_lower: float = UNCERTAIN_LOWER,
+    threshold_upper: float = UNCERTAIN_UPPER,
+    deceptive_label: str = "suspicious",
+    genuine_label: str = "genuine",
+    uncertain_label: str = "uncertain",
+    min_words: int = MIN_WORDS_FOR_CONFIDENT_PREDICTION,
+    min_chars: int = MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+) -> dict[str, Any]:
+    """Classify a review with calibration checks, probability bounds, and text uncertainty gating.
+
+    Preserves backward-compatible label fields while also surfacing the underlying
+    predicted class, calibration status, uncertainty reason, and model version.
+    """
+    if not (0.0 <= threshold_lower <= threshold_upper <= 1.0):
+        raise ValueError(
+            f"Invalid uncertainty thresholds: [{threshold_lower}, {threshold_upper}]. Must satisfy 0.0 <= lower <= upper <= 1.0."
+        )
+
+    cal_info = inspect_calibration_status(model_bundle) if model_bundle is not None else {
+        "calibration_status": "calibrated" if p_deceptive is not None else "unavailable",
+        "model_version": MODEL_VERSION,
+    }
+    calibration_status = cal_info["calibration_status"]
+    model_version = cal_info["model_version"]
+
+    pipeline = (
+        model_bundle.get("pipeline", model_bundle.get("model"))
+        if isinstance(model_bundle, dict)
+        else model_bundle
+    )
+    text_uncertainty = assess_text_uncertainty(
+        text,
+        pipeline=pipeline,
+        min_words=min_words,
+        min_chars=min_chars,
+    )
+
+    # Handle empty/invalid text before trusting model probabilities
+    if text_uncertainty == "empty_or_invalid_text":
+        return {
+            "label": uncertain_label,
+            "predicted_class": "unknown",
+            "confidence": 0.5 if calibration_status != "unavailable" else None,
+            "p_deceptive": None,
+            "uncertainty_reason": "empty_or_invalid_text",
+            "calibration_status": calibration_status,
+            "model_version": model_version,
+        }
+
+    # Handle unavailable probabilities (e.g. non-probabilistic model)
+    if (
+        calibration_status == "unavailable"
+        or p_deceptive is None
+        or not np.isfinite(p_deceptive)
+    ):
+        if predicted_raw == 1:
+            pred_cls = deceptive_label
+        elif predicted_raw == 0:
+            pred_cls = genuine_label
+        else:
+            pred_cls = "unknown"
+        return {
+            "label": uncertain_label,
+            "predicted_class": pred_cls,
+            "confidence": None,
+            "p_deceptive": None,
+            "uncertainty_reason": "calibration_unavailable",
+            "calibration_status": "unavailable",
+            "model_version": model_version,
+        }
+
+    p_clean = float(np.clip(p_deceptive, 0.0, 1.0))
+    confidence = round(float(max(p_clean, 1.0 - p_clean)), 4)
+    predicted_class = deceptive_label if p_clean >= 0.5 else genuine_label
+
+    if text_uncertainty in ("short_text", "out_of_domain_text"):
+        return {
+            "label": uncertain_label,
+            "predicted_class": predicted_class,
+            "confidence": confidence,
+            "p_deceptive": round(p_clean, 4),
+            "uncertainty_reason": text_uncertainty,
+            "calibration_status": calibration_status,
+            "model_version": model_version,
+        }
+
+    if threshold_lower <= p_clean <= threshold_upper:
+        return {
+            "label": uncertain_label,
+            "predicted_class": predicted_class,
+            "confidence": confidence,
+            "p_deceptive": round(p_clean, 4),
+            "uncertainty_reason": "borderline_probability",
+            "calibration_status": calibration_status,
+            "model_version": model_version,
+        }
+
+    final_label = deceptive_label if p_clean > threshold_upper else genuine_label
+    return {
+        "label": final_label,
+        "predicted_class": predicted_class,
+        "confidence": confidence,
+        "p_deceptive": round(p_clean, 4),
+        "uncertainty_reason": None,
+        "calibration_status": calibration_status,
+        "model_version": model_version,
+    }
 
 
 def get_linear_coefficients(
@@ -419,6 +655,7 @@ def explain_review(
     top_k: int = 3,
     has_images: bool = False,
     has_video: bool = False,
+    precomputed_cls: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Explain prediction for a review text by identifying language and style signals.
 
@@ -458,7 +695,7 @@ def explain_review(
         pipeline = model_bundle.get("pipeline", model_bundle.get("model"))
         stylometric_stats = model_bundle.get("stylometric_stats")
         surrogate_model = model_bundle.get("surrogate_model")
-    elif isinstance(model_bundle, Pipeline):
+    elif hasattr(model_bundle, "predict") or hasattr(model_bundle, "predict_proba"):
         pipeline = model_bundle
         stylometric_stats = getattr(model_bundle, "stylometric_stats_", None)
         surrogate_model = getattr(model_bundle, "surrogate_model_", None)
@@ -478,16 +715,36 @@ def explain_review(
         else {}
     )
 
-    # 2. Compute prediction probability and class
-    if hasattr(pipeline, "predict_proba"):
-        probs = pipeline.predict_proba([text])[0]
-        p_deceptive = float(probs[1]) if len(probs) > 1 else float(probs[0])
-    else:
-        preds = pipeline.predict([text])
-        p_deceptive = 1.0 if preds[0] == 1 else 0.0
+    # 2. Compute prediction probability and class safely
+    if not isinstance(text, str) or not text.strip() or not _ALPHA_WORD_RE.findall(text):
+        return [{
+            "type": "pattern",
+            "text": "Review text is empty or contains insufficient words for reliable analysis",
+            "weight": 0.0,
+        }]
 
-    label, confidence = classify_probability(p_deceptive)
-    predicted_class = 1 if p_deceptive >= 0.5 else 0
+    if precomputed_cls is not None:
+        cls_info = precomputed_cls
+    else:
+        p_deceptive: Optional[float] = None
+        predicted_raw: Optional[int] = None
+        if hasattr(pipeline, "predict_proba"):
+            probs = pipeline.predict_proba([text])[0]
+            p_deceptive = float(probs[1]) if len(probs) > 1 else float(probs[0])
+        elif hasattr(pipeline, "predict"):
+            preds = pipeline.predict([text])
+            predicted_raw = int(preds[0])
+
+        cls_info = classify_with_uncertainty(
+            text=text,
+            p_deceptive=p_deceptive,
+            model_bundle=model_bundle,
+            predicted_raw=predicted_raw,
+            deceptive_label="deceptive",
+        )
+    label = cls_info["label"]
+    confidence = cls_info["confidence"] if cls_info["confidence"] is not None else 0.5
+    predicted_class = 1 if cls_info["predicted_class"] in ("deceptive", "suspicious") else 0
 
     reasons: list[dict[str, Any]] = []
 
@@ -531,17 +788,28 @@ def explain_review(
 
     # 6. Fallback if no specific reasons triggered
     if not sanitized_reasons:
-        if predicted_class == 0 or label == "genuine":
+        uncertainty_reason = cls_info.get("uncertainty_reason")
+        if label == "uncertain":
+            uncertain_messages = {
+                "short_text": "Review is too short for confident classification",
+                "out_of_domain_text": "Review uses unfamiliar vocabulary outside training domain",
+                "calibration_unavailable": "Model probability calibration is unavailable",
+                "empty_or_invalid_text": "Review text is empty or contains insufficient words for reliable analysis",
+                "borderline_probability": "Review displays mixed signals with borderline deceptive probability",
+            }
+            sanitized_reasons.append({
+                "type": "pattern",
+                "text": uncertain_messages.get(
+                    uncertainty_reason or "",
+                    "Review displays mixed signals with borderline deceptive probability",
+                ),
+                "weight": round(float(confidence), 4),
+            })
+        elif predicted_class == 0 or label == "genuine":
             sanitized_reasons.append({
                 "type": "pattern",
                 "text": "No strong deceptive signals found",
                 "weight": 0.0,
-            })
-        elif label == "uncertain":
-            sanitized_reasons.append({
-                "type": "pattern",
-                "text": "Review displays mixed signals with borderline deceptive probability",
-                "weight": round(float(confidence), 4),
             })
         else:
             sanitized_reasons.append({
@@ -589,21 +857,30 @@ def explain_prediction(
     pipeline: Pipeline
     if isinstance(model_bundle, dict):
         pipeline = model_bundle.get("pipeline", model_bundle.get("model"))
-    elif isinstance(model_bundle, Pipeline):
+    elif hasattr(model_bundle, "predict") or hasattr(model_bundle, "predict_proba"):
         pipeline = model_bundle
     else:
         raise TypeError(f"Unsupported model_bundle type: {type(model_bundle)}")
 
-    if hasattr(pipeline, "predict_proba"):
-        probs = pipeline.predict_proba([text])[0]
-        p_deceptive = float(probs[1]) if len(probs) > 1 else float(probs[0])
-    else:
-        preds = pipeline.predict([text])
-        p_deceptive = 1.0 if preds[0] == 1 else 0.0
+    p_deceptive: Optional[float] = None
+    predicted_raw: Optional[int] = None
+    if isinstance(text, str) and text.strip():
+        if hasattr(pipeline, "predict_proba"):
+            probs = pipeline.predict_proba([text])[0]
+            p_deceptive = float(probs[1]) if len(probs) > 1 else float(probs[0])
+        elif hasattr(pipeline, "predict"):
+            preds = pipeline.predict([text])
+            predicted_raw = int(preds[0])
 
-    label, confidence = classify_probability(p_deceptive)
+    cls_info = classify_with_uncertainty(
+        text=text,
+        p_deceptive=p_deceptive,
+        model_bundle=model_bundle,
+        predicted_raw=predicted_raw,
+        deceptive_label="deceptive",
+    )
     reasons = explain_review(
-        text,
+        text if isinstance(text, str) else "",
         model_bundle,
         top_k=top_k,
         has_images=has_images,
@@ -611,9 +888,13 @@ def explain_prediction(
     )
 
     return {
-        "label": label,
-        "confidence": confidence,
-        "p_deceptive": round(p_deceptive, 4),
+        "label": cls_info["label"],
+        "predicted_class": cls_info["predicted_class"],
+        "confidence": cls_info["confidence"],
+        "p_deceptive": cls_info["p_deceptive"],
+        "uncertainty_reason": cls_info["uncertainty_reason"],
+        "calibration_status": cls_info["calibration_status"],
+        "model_version": cls_info["model_version"],
         "reasons": reasons,
     }
 
@@ -658,7 +939,8 @@ def demo_sample_reviews(model_path: Path | str = MODEL_PATH) -> None:
         result = explain_prediction(review, bundle, top_k=3)
         print(f"\nReview #{i}: \"{review[:75]}{'...' if len(review) > 75 else ''}\"")
         print(f"  Label:       {result['label'].upper()} (p_deceptive={result['p_deceptive']:.4f})")
-        print(f"  Confidence:  {result['confidence']:.4f}")
+        conf_str = f"{result['confidence']:.4f}" if result["confidence"] is not None else "unavailable"
+        print(f"  Confidence:  {conf_str}")
         print("  Reasons:")
         for r in result["reasons"]:
             print(f"    - [{r['type']}] {r['text']} (weight: {r['weight']:.4f})")

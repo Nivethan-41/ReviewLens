@@ -13,7 +13,7 @@
 const SELECTORS = {
   amazon: {
     // Review card container
-    reviewCard: "[data-hook='review']",
+    reviewCard: "[data-hook='review'], [id^='customer_review-']",
     // Review content body
     reviewBody: "[data-hook='review-body'] span:not(.a-icon-alt):not(.a-letter-space), [data-hook='review-body'], [data-hook='review-collapsed'] span:not(.a-icon-alt), [data-hook='review-collapsed'], .review-text-content span, .review-text-content, .review-text, span[data-hook='review-body']",
     // Star rating element
@@ -22,7 +22,7 @@ const SELECTORS = {
     date: "[data-hook='review-date']",
     // Review title
     title: "[data-hook='review-title']",
-    // Reviewer name
+    // Reviewer name (used solely to strip author prefix from body text; never emitted)
     author: "[data-hook='genome-widget'] .a-profile-name, .a-profile-name",
     // Media indicators: .review-image-tile, [data-hook="review-image-tile"], video tags
     mediaImage: ".review-image-tile, [data-hook='review-image-tile'], .review-image-tile-section img, [data-hook='review-image-container'] img",
@@ -32,22 +32,22 @@ const SELECTORS = {
     // Seller card: #merchant-info, #sellerProfileTriggerId
     sellerCard: "#merchant-info, #sellerProfileTriggerId",
     // Seller rating
-    sellerRating: "#seller-rating, .seller-rating, #merchant-info [class*='rating']",
+    sellerRating: "[data-hook='seller-rating'], #seller-rating, .seller-rating, #merchant-info [class*='rating']",
   },
   flipkart: {
-    // Review card container: div._27M-vq, div.col._2wzgFH
-    reviewCard: "div._27M-vq, div.col._2wzgFH, div._27M-f-, div._1AtVbE",
+    // Review card container: div._27M-vq, div.col._2wzgFH, newer RcXBOT / EPCmJX containers
+    reviewCard: "div._27M-vq, div.col._2wzgFH, div._27M-f-, div.RcXBOT, div.col.EPCmJX",
     // Review content body
     reviewBody: "div.t-ZTKy, div._1135gP, div.ZmyHeo",
     // Star rating badge
     rating: "div._3LWZlK, div.XQDdHH",
     // Review date
     date: "p._2sc7ZR, p._2nQfGI",
-    // Reviewer name
-    author: "p._2V5RqD, p._330-kX",
+    // Reviewer name (used solely to strip author prefix from body text; never emitted)
+    author: "p._2V5RqD, p._330-kX, div._2V5RqD",
     // Media indicators: div._2tNq8e, img._3kidjx, video thumbnails
-    mediaImage: "div._2tNq8e, img._3kidjx, div._2103do img",
-    mediaVideo: "video, [class*='video' i], ._30kQv0, [data-testid*='video']",
+    mediaImage: "div._2tNq8e img, img._3kidjx, div._2103do img",
+    mediaVideo: "video, [class*='video-thumbnail' i], ._30kQv0, [data-testid*='video']",
     // Verified purchase: ._2mcSum ("Certified Buyer")
     verifiedPurchase: "._2mcSum, [class*='_2mcSum']",
     // Seller card: #sellerName, ._1RLviY
@@ -64,11 +64,11 @@ const SELECTORS = {
     rating: "div[class*='RatingBadge'], span[class*='RatingBadge'], [class*='rating']",
     // Date
     date: "span[class*='ReviewDate'], span[class*='DateText'], [class*='date']",
-    // Reviewer name
+    // Reviewer name (used solely to strip author prefix from body text; never emitted)
     author: "span[class*='ReviewerName'], span[class*='AuthorName']",
     // Media indicators: .review-image, img tags within review cards, video tags
-    mediaImage: ".review-image, img[class*='ReviewImage'], div[class*='ReviewImages'] img, img.review-image, img",
-    mediaVideo: "video, div[class*='ReviewVideo'], [class*='video' i]",
+    mediaImage: ".review-image, img[class*='ReviewImage'], div[class*='ReviewImages'] img, img.review-image",
+    mediaVideo: "video, div[class*='ReviewVideo'], [class*='review-video' i]",
     // Verified purchase
     verifiedPurchase: "span[class*='VerifiedBadge'], [class*='verified' i]",
     // Supplier name / card
@@ -274,7 +274,67 @@ function sanitizeReviewText(rawText, author = "", title = "") {
   text = text.replace(/\bWas this review helpful to you\?.*$/gi, "").trim();
   text = text.replace(/\bReport abuse\b.*$/gi, "").trim();
 
+  // 7. Strip email addresses to avoid leaking personal identifiers
+  text = text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[redacted]");
+
   return text.trim();
+}
+
+/**
+ * Check whether a DOM element is visible (not hidden via hidden attribute,
+ * aria-hidden="true", or display:none / visibility:hidden).
+ * Safe in both browser and headless Node/DOM environments without layout.
+ * @param {Element|null} el
+ * @returns {boolean}
+ */
+function isElementVisible(el) {
+  let curr = el;
+  while (curr && curr.nodeType === 1) {
+    if (curr.hasAttribute && curr.hasAttribute("hidden")) {
+      return false;
+    }
+    if (curr.getAttribute) {
+      const ariaHidden = (curr.getAttribute("aria-hidden") || "").toLowerCase();
+      if (ariaHidden === "true") return false;
+      const inlineStyle = (curr.getAttribute("style") || "").toLowerCase();
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(inlineStyle)) {
+        return false;
+      }
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const computed = window.getComputedStyle(curr);
+        if (computed && (computed.display === "none" || computed.visibility === "hidden")) {
+          return false;
+        }
+      } catch (_) {
+        // Ignore computed style errors in mocked environments
+      }
+    }
+    curr = curr.parentElement || null;
+  }
+  return true;
+}
+
+/**
+ * Sanitize and normalize a review ID, avoiding personal emails or tracking URLs.
+ * @param {string|null|undefined} rawId
+ * @param {string} fallbackPrefix
+ * @param {number} index
+ * @returns {string}
+ */
+function normalizeReviewId(rawId, fallbackPrefix = "r", index = 0) {
+  if (typeof rawId === "string") {
+    const trimmed = rawId.trim();
+    if (
+      trimmed &&
+      !trimmed.includes("@") &&
+      !/^https?:\/\//i.test(trimmed)
+    ) {
+      return trimmed.slice(0, 64);
+    }
+  }
+  return `${fallbackPrefix}-${index + 1}`;
 }
 
 /**
@@ -535,13 +595,13 @@ function extractMetaFromContainer(container) {
  * @param {Element} container - The DOM element containing the review.
  * @returns {{ has_images: boolean, has_video: boolean, verified_purchase: boolean }}
  */
-function extractIndicatorsFromContainer(container) {
+function extractIndicatorsFromContainer(container, mode = "platform") {
   let has_images = false;
   let has_video = false;
-  let verified_purchase = false;
+  let verified_purchase = mode === "platform" ? false : null;
 
   if (!container || !container.querySelector) {
-    return { has_images, has_video, verified_purchase };
+    return { has_images: null, has_video: null, verified_purchase: null };
   }
 
   // 1. Photo / Image indicators
@@ -640,20 +700,40 @@ function extractIndicatorsFromContainer(container) {
 }
 
 /**
+ * Detect platform key from window.location.hostname when available.
+ * @returns {"amazon"|"flipkart"|"meesho"|"unknown"}
+ */
+function detectHostPlatform() {
+  try {
+    const host =
+      typeof window !== "undefined" && window.location && window.location.hostname
+        ? window.location.hostname.toLowerCase()
+        : "";
+    if (host.includes("amazon.")) return "amazon";
+    if (host.includes("flipkart.")) return "flipkart";
+    if (host.includes("meesho.")) return "meesho";
+  } catch (_) {
+    // Ignore in non-browser environments
+  }
+  return "unknown";
+}
+
+/**
  * Extract seller/merchant/supplier information from the page.
  * Supports Amazon India (#merchant-info, #sellerProfileTriggerId),
  * Flipkart (#sellerName, ._1RLviY), and Meesho / Generic Indian sites
  * (#supplierName, .SupplierCard, .supplier-name).
  *
  * @param {Document|Element} [root=document] - Root DOM node to search within.
- * @returns {{ name: string, rating: number|null } | null}
+ * @returns {{ name: string|null, rating: number|null, platform: string } | null}
  */
 function extractSellerInfo(root = (typeof document !== "undefined" ? document : null)) {
   if (!root || !root.querySelector) return null;
 
-  // 1. Amazon India: #merchant-info, #sellerProfileTriggerId
-  const amazonSellerTrigger = root.querySelector(SELECTORS.amazon.sellerCard);
-  if (amazonSellerTrigger) {
+  const extractAmazonSeller = () => {
+    const amazonSellerTrigger = root.querySelector(SELECTORS.amazon.sellerCard);
+    if (!amazonSellerTrigger) return null;
+
     let name = "";
     const profileTrigger = root.querySelector("#sellerProfileTriggerId");
     if (profileTrigger && cleanText(profileTrigger.textContent)) {
@@ -661,12 +741,10 @@ function extractSellerInfo(root = (typeof document !== "undefined" ? document : 
     } else {
       const merchantInfo = root.querySelector("#merchant-info") || amazonSellerTrigger;
       const mText = cleanText(merchantInfo.textContent);
-      // Pattern: "Sold by X and Fulfilled by Y" or "Ships from and sold by X."
       const soldByMatch = mText.match(/(?:sold by|ships from and sold by)\s+([^.\n,]+?)(?:\s+and\s+|\.|$)/i);
       name = soldByMatch ? cleanText(soldByMatch[1]) : mText;
     }
 
-    // Rating in or near merchant-info
     let rating = null;
     const ratingEl = root.querySelector(SELECTORS.amazon.sellerRating);
     if (ratingEl) {
@@ -678,17 +756,19 @@ function extractSellerInfo(root = (typeof document !== "undefined" ? document : 
       }
     }
 
-    if (name) {
-      return {
-        name,
-        rating: typeof rating === "number" ? rating : null,
-      };
-    }
-  }
+    name = name.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "").trim();
+    if (!name && typeof rating !== "number") return null;
+    return {
+      name: name || null,
+      rating: typeof rating === "number" ? rating : null,
+      platform: "amazon",
+    };
+  };
 
-  // 2. Flipkart: #sellerName, ._1RLviY
-  const flipkartSeller = root.querySelector(SELECTORS.flipkart.sellerCard);
-  if (flipkartSeller) {
+  const extractFlipkartSeller = () => {
+    const flipkartSeller = root.querySelector(SELECTORS.flipkart.sellerCard);
+    if (!flipkartSeller) return null;
+
     let rating = null;
     const ratingEl = flipkartSeller.querySelector(SELECTORS.flipkart.sellerRating);
     if (ratingEl) {
@@ -696,7 +776,6 @@ function extractSellerInfo(root = (typeof document !== "undefined" ? document : 
     }
 
     let name = "";
-    // Often #sellerName > span._1RLviY > span (name) + div._3LWZlK (rating)
     const innerNameSpan = flipkartSeller.querySelector("span > span, a");
     if (innerNameSpan && !innerNameSpan.querySelector(SELECTORS.flipkart.sellerRating)) {
       name = cleanText(innerNameSpan.textContent);
@@ -711,18 +790,20 @@ function extractSellerInfo(root = (typeof document !== "undefined" ? document : 
 
     name = name.replace(/^(seller|sold by):?\s*/i, "").trim();
     name = name.replace(/\s+\d+\s+(?:days?|months?)\s+.*$/i, "").trim();
+    name = name.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "").trim();
 
-    if (name) {
-      return {
-        name,
-        rating: typeof rating === "number" ? rating : null,
-      };
-    }
-  }
+    if (!name && typeof rating !== "number") return null;
+    return {
+      name: name || null,
+      rating: typeof rating === "number" ? rating : null,
+      platform: "flipkart",
+    };
+  };
 
-  // 3. Meesho / Generic Indian sites: #supplierName, .SupplierCard, .supplier-name
-  const meeshoSeller = root.querySelector(SELECTORS.meesho.sellerCard);
-  if (meeshoSeller) {
+  const extractMeeshoSeller = () => {
+    const meeshoSeller = root.querySelector(SELECTORS.meesho.sellerCard);
+    if (!meeshoSeller) return null;
+
     let rating = null;
     const ratingEl = meeshoSeller.querySelector(SELECTORS.meesho.sellerRating);
     if (ratingEl) {
@@ -743,36 +824,50 @@ function extractSellerInfo(root = (typeof document !== "undefined" ? document : 
     }
 
     name = name.replace(/^(supplier|seller|sold by|store):?\s*/i, "").trim();
+    name = name.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "").trim();
 
-    if (name) {
-      return {
-        name,
-        rating: typeof rating === "number" ? rating : null,
-      };
-    }
+    if (!name && typeof rating !== "number") return null;
+    return {
+      name: name || null,
+      rating: typeof rating === "number" ? rating : null,
+      platform: "meesho",
+    };
+  };
+
+  const hostPlatform = detectHostPlatform();
+  const order =
+    hostPlatform === "flipkart"
+      ? [extractFlipkartSeller, extractAmazonSeller, extractMeeshoSeller]
+      : hostPlatform === "meesho"
+        ? [extractMeeshoSeller, extractAmazonSeller, extractFlipkartSeller]
+        : [extractAmazonSeller, extractFlipkartSeller, extractMeeshoSeller];
+
+  for (const fn of order) {
+    const info = fn();
+    if (info) return info;
   }
 
   return null;
 }
 
 /**
- * Strategy 0: Extract reviews using platform-specific selectors (Amazon India, Flipkart, Meesho).
- * Captures customer photos, videos, and verified purchase status.
- *
- * @returns {Array<{id?: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>}
+ * Extract Amazon India review cards.
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
  */
-function extractFromPlatformSelectors() {
+function extractAmazonReviews(seenElements = new Set()) {
   const reviews = [];
-
-  // Amazon India cards: [data-hook="review"]
   const amazonCards = document.querySelectorAll(SELECTORS.amazon.reviewCard);
   amazonCards.forEach((card, idx) => {
+    if (seenElements.has(card) || !isElementVisible(card)) return;
+    seenElements.add(card);
+
     const text = extractReviewBodyText(card, "amazon");
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
-      const indicators = extractIndicatorsFromContainer(card);
+      const indicators = extractIndicatorsFromContainer(card, "platform");
       reviews.push({
-        id: card.id || `amz-${idx + 1}`,
+        id: normalizeReviewId(card.id || card.getAttribute("data-review-id"), "amz", idx),
         text,
         rating: meta.rating,
         date: meta.date,
@@ -782,8 +877,16 @@ function extractFromPlatformSelectors() {
       });
     }
   });
+  return reviews;
+}
 
-  // Flipkart cards: div._27M-vq, div.col._2wzgFH
+/**
+ * Extract Flipkart review cards.
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
+ */
+function extractFlipkartReviews(seenElements = new Set()) {
+  const reviews = [];
   const flipkartCards = document.querySelectorAll(SELECTORS.flipkart.reviewCard);
   flipkartCards.forEach((card, idx) => {
     // If card is an outer container div._27M-vq that contains div.col._2wzgFH, skip outer to avoid duplicate
@@ -791,12 +894,18 @@ function extractFromPlatformSelectors() {
       return;
     }
     const fullContainer = card.closest("div._27M-vq") || card;
+    if (seenElements.has(fullContainer) || seenElements.has(card) || !isElementVisible(fullContainer)) {
+      return;
+    }
+    seenElements.add(fullContainer);
+    seenElements.add(card);
+
     const text = extractReviewBodyText(fullContainer, "flipkart");
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(fullContainer);
-      const indicators = extractIndicatorsFromContainer(fullContainer);
+      const indicators = extractIndicatorsFromContainer(fullContainer, "platform");
       reviews.push({
-        id: card.id || fullContainer.id || `fk-${idx + 1}`,
+        id: normalizeReviewId(card.id || fullContainer.id, "fk", idx),
         text,
         rating: meta.rating,
         date: meta.date,
@@ -806,20 +915,30 @@ function extractFromPlatformSelectors() {
       });
     }
   });
+  return reviews;
+}
 
-  // Meesho / Generic cards
+/**
+ * Extract Meesho review cards.
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
+ */
+function extractMeeshoReviews(seenElements = new Set()) {
+  const reviews = [];
   const meeshoCards = document.querySelectorAll(SELECTORS.meesho.reviewCard);
   meeshoCards.forEach((card, idx) => {
-    // Avoid double counting if already matched by amazon or flipkart
+    if (seenElements.has(card) || !isElementVisible(card)) return;
     if (card.closest(SELECTORS.amazon.reviewCard) || card.closest(SELECTORS.flipkart.reviewCard)) {
       return;
     }
+    seenElements.add(card);
+
     const text = extractReviewBodyText(card, "meesho");
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
-      const indicators = extractIndicatorsFromContainer(card);
+      const indicators = extractIndicatorsFromContainer(card, "platform");
       reviews.push({
-        id: card.id || `msh-${idx + 1}`,
+        id: normalizeReviewId(card.id, "msh", idx),
         text,
         rating: meta.rating,
         date: meta.date,
@@ -829,10 +948,19 @@ function extractFromPlatformSelectors() {
       });
     }
   });
+  return reviews;
+}
 
-  // Cross-site review cards (Myntra, Nykaa, Ajio, Tata CliQ, Shopify Judge.me, Loox, Yotpo, Stamped, Okendo, Walmart, Target, Best Buy, eBay, AliExpress, Trustpilot, etc.)
+/**
+ * Extract reviews using generic cross-site card selectors (excluding Amazon/Flipkart/Meesho cards).
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
+ */
+function extractFromGenericSelectors(seenElements = new Set()) {
+  const reviews = [];
   const crossSiteCards = document.querySelectorAll(SELECTORS.generic.reviewCard);
   crossSiteCards.forEach((card, idx) => {
+    if (seenElements.has(card) || !isElementVisible(card)) return;
     if (
       card.closest(SELECTORS.amazon.reviewCard) ||
       card.closest(SELECTORS.flipkart.reviewCard) ||
@@ -840,12 +968,14 @@ function extractFromPlatformSelectors() {
     ) {
       return;
     }
+    seenElements.add(card);
+
     const text = extractReviewBodyText(card, "generic");
     if (text.length >= 4) {
       const meta = extractMetaFromContainer(card);
-      const indicators = extractIndicatorsFromContainer(card);
+      const indicators = extractIndicatorsFromContainer(card, "generic");
       reviews.push({
-        id: card.id || `gen-${idx + 1}`,
+        id: normalizeReviewId(card.id, "gen", idx),
         text,
         rating: meta.rating,
         date: meta.date,
@@ -855,16 +985,34 @@ function extractFromPlatformSelectors() {
       });
     }
   });
-
   return reviews;
 }
 
 /**
- * Strategy a: Extract reviews from JSON-LD scripts and schema.org microdata blocks.
- * @returns {Array<{id?: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>}
+ * Extract reviews using platform-specific selectors (Amazon India, Flipkart, Meesho)
+ * and cross-site generic cards.
+ *
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
  */
-function extractFromSchema() {
+function extractFromPlatformSelectors(seenElements = new Set()) {
   const reviews = [];
+  reviews.push(...extractAmazonReviews(seenElements));
+  reviews.push(...extractFlipkartReviews(seenElements));
+  reviews.push(...extractMeeshoReviews(seenElements));
+  reviews.push(...extractFromGenericSelectors(seenElements));
+  return reviews;
+}
+
+/**
+ * Strategy 1 (Structured data first): Extract reviews from JSON-LD scripts and schema.org microdata blocks.
+ * Uses null for unknown metadata fields (e.g. verification or media when absent from JSON-LD).
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
+ */
+function extractFromSchema(seenElements = new Set()) {
+  const reviews = [];
+  let ldCount = 0;
 
   // a1. JSON-LD scripts
   const scripts = document.querySelectorAll('script[type="application/ld+json"]');
@@ -880,23 +1028,28 @@ function extractFromSchema() {
           type === "Review" || (Array.isArray(type) && type.includes("Review"));
 
         if (isReview && (obj.reviewBody || obj.description)) {
-          const body = cleanText(obj.reviewBody || obj.description);
-          if (body.length >= 10) {
+          const body = sanitizeReviewText(obj.reviewBody || obj.description);
+          if (body.length >= 4) {
             let rating = null;
             if (obj.reviewRating) {
               rating = parseRating(
                 String(obj.reviewRating.ratingValue ?? obj.reviewRating)
               );
             }
-            let date = parseDate(obj.datePublished);
+            const date = parseDate(obj.datePublished);
+            const hasImages =
+              obj.image || (Array.isArray(obj.associatedMedia) && obj.associatedMedia.length > 0)
+                ? true
+                : null;
+            const hasVideo = obj.video ? true : null;
             reviews.push({
-              id: obj["@id"] || obj.identifier || undefined,
+              id: normalizeReviewId(obj["@id"] || obj.identifier, "ld", ldCount++),
               text: body,
               rating,
               date,
-              has_images: Boolean(obj.image || (Array.isArray(obj.associatedMedia) && obj.associatedMedia.length > 0)),
-              has_video: Boolean(obj.video),
-              verified_purchase: false,
+              has_images: hasImages,
+              has_video: hasVideo,
+              verified_purchase: null,
             });
           }
         }
@@ -928,15 +1081,32 @@ function extractFromSchema() {
     "[itemscope][itemtype*='Review'], [itemprop='review']"
   );
   microdataReviews.forEach((card, idx) => {
+    if (seenElements.has(card) || !isElementVisible(card)) return;
+    seenElements.add(card);
+
     const meta = extractMetaFromContainer(card);
+    const authorEl = card.querySelector("[itemprop='author']");
+    const author = authorEl ? cleanText(authorEl.textContent) : "";
+    const titleEl = card.querySelector("[itemprop='name'], [itemprop='headline']");
+    const title = titleEl ? cleanText(titleEl.textContent) : "";
+
     const bodyEl = card.querySelector("[itemprop='reviewBody']");
-    const rawText = bodyEl ? bodyEl.textContent : card.textContent;
-    const text = sanitizeReviewText(rawText, meta.author || "", meta.title || "");
+    let rawText = "";
+    if (bodyEl) {
+      rawText = bodyEl.textContent;
+    } else {
+      const clone = card.cloneNode(true);
+      clone
+        .querySelectorAll("[itemprop='author'], [itemprop='datePublished'], [itemprop='reviewRating'], [itemprop='name'], [itemprop='headline']")
+        .forEach((el) => el.remove());
+      rawText = clone.textContent;
+    }
+    const text = sanitizeReviewText(rawText, author, title);
     if (text.length < 4) return;
 
-    const indicators = extractIndicatorsFromContainer(card);
+    const indicators = extractIndicatorsFromContainer(card, "schema");
     reviews.push({
-      id: card.id || `r${idx + 1}`,
+      id: normalizeReviewId(card.id, "r", idx),
       text,
       rating: meta.rating,
       date: meta.date,
@@ -950,11 +1120,12 @@ function extractFromSchema() {
 }
 
 /**
- * Strategy b: Extract elements with itemprop='reviewBody', or attributes
+ * Strategy 2b: Extract elements with itemprop='reviewBody', or attributes
  * matching review + (body/text/content) like Amazon's data-hook='review-body'.
- * @returns {Array<{id?: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>}
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
  */
-function extractFromSemanticAttributes() {
+function extractFromSemanticAttributes(seenElements = new Set()) {
   const reviews = [];
   const candidates = document.querySelectorAll(
     "[itemprop='reviewBody'], " +
@@ -967,6 +1138,8 @@ function extractFromSemanticAttributes() {
   );
 
   candidates.forEach((el, idx) => {
+    if (!isElementVisible(el)) return;
+
     // Check if element qualifies as review body
     const isItemprop = el.getAttribute("itemprop") === "reviewBody";
     let matchesAttr = false;
@@ -991,14 +1164,26 @@ function extractFromSemanticAttributes() {
     }
 
     const container = findReviewContainer(el);
-    const meta = extractMetaFromContainer(container);
-    const indicators = extractIndicatorsFromContainer(container);
+    if (
+      el.closest(SELECTORS.amazon.reviewCard) ||
+      el.closest(SELECTORS.flipkart.reviewCard) ||
+      el.closest(SELECTORS.meesho.reviewCard)
+    ) {
+      return;
+    }
+    if (container && (seenElements.has(container) || !isElementVisible(container))) {
+      return;
+    }
+    if (container) seenElements.add(container);
 
-    const text = sanitizeReviewText(el.textContent, meta.author, meta.title);
+    const meta = extractMetaFromContainer(container);
+    const indicators = extractIndicatorsFromContainer(container, "generic");
+
+    const text = sanitizeReviewText(el.textContent);
     if (text.length < 4 || text.length > 5000) return;
 
     reviews.push({
-      id: container.id || el.id || `r${idx + 1}`,
+      id: normalizeReviewId((container && container.id) || el.id, "sem", idx),
       text,
       rating: meta.rating,
       date: meta.date,
@@ -1012,11 +1197,12 @@ function extractFromSemanticAttributes() {
 }
 
 /**
- * Strategy c (Fallback): Inspect repeated sibling blocks containing
- * a star rating pattern plus 40-3000 characters of text.
- * @returns {Array<{id?: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>}
+ * Strategy 4 (Fallback): Inspect repeated sibling blocks containing
+ * a star rating pattern plus 10-3000 characters of text.
+ * @param {Set<Element>} [seenElements]
+ * @returns {Array<object>}
  */
-function extractFromRepeatedSiblings() {
+function extractFromRepeatedSiblings(seenElements = new Set()) {
   const reviews = [];
   const starPattern = /([1-5](?:\.\d+)?)\s*(?:out of|\/)\s*5|([1-5](?:\.\d+)?)\s*stars?|[★☆]{1,5}/i;
 
@@ -1024,12 +1210,14 @@ function extractFromRepeatedSiblings() {
   const containers = document.querySelectorAll("div, section, ul, ol, main, article");
 
   for (const container of containers) {
+    if (!isElementVisible(container)) continue;
     const children = Array.from(container.children);
     if (children.length < 2) continue;
 
     const siblingMatches = [];
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
+      if (seenElements.has(child) || !isElementVisible(child)) continue;
       const text = cleanText(child.textContent);
 
       // Check text length constraint (10-3000 chars)
@@ -1044,7 +1232,7 @@ function extractFromRepeatedSiblings() {
       if (hasRatingPattern) {
         const rating = parseRating(child);
         const date = parseDate(child);
-        const indicators = extractIndicatorsFromContainer(child);
+        const indicators = extractIndicatorsFromContainer(child, "generic");
 
         // Find best text subsegment (e.g. paragraph or block with main review content)
         const paragraphs = Array.from(child.querySelectorAll("p, div, span")).filter(
@@ -1059,8 +1247,9 @@ function extractFromRepeatedSiblings() {
         );
 
         if (reviewText.length >= 4) {
+          seenElements.add(child);
           siblingMatches.push({
-            id: child.id || `r${i + 1}`,
+            id: normalizeReviewId(child.id, "sib", i),
             text: reviewText,
             rating,
             date,
@@ -1082,9 +1271,10 @@ function extractFromRepeatedSiblings() {
 }
 
 /**
- * Deduplicate reviews by normalized text, cap at 100, and ensure sequential IDs and indicators.
- * @param {Array<{id?: string, text: string, rating: number|null, date: string|null, has_images?: boolean, has_video?: boolean, verified_purchase?: boolean}>} rawReviews
- * @returns {Array<{id: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>}
+ * Deduplicate reviews by normalized text, cap at 100, and normalize shared schema.
+ * Unknown optional values (rating, date, has_images, has_video, verified_purchase) are preserved as null.
+ * @param {Array<object>} rawReviews
+ * @returns {Array<{id: string, text: string, rating: number|null, date: string|null, has_images: boolean|null, has_video: boolean|null, verified_purchase: boolean|null}>}
  */
 function deduplicateAndFormat(rawReviews) {
   const seenTexts = new Set();
@@ -1098,14 +1288,24 @@ function deduplicateAndFormat(rawReviews) {
     const key = clean.toLowerCase();
     if (!seenTexts.has(key)) {
       seenTexts.add(key);
+
+      const rating =
+        typeof item.rating === "number" && !isNaN(item.rating) && item.rating >= 1.0 && item.rating <= 5.0
+          ? Math.round(item.rating * 10) / 10
+          : null;
+
+      const date =
+        typeof item.date === "string" && item.date.trim() ? item.date.trim() : null;
+
       result.push({
-        id: item.id || `r${result.length + 1}`,
+        id: normalizeReviewId(item.id, "r", result.length),
         text: clean,
-        rating: typeof item.rating === "number" ? item.rating : null,
-        date: item.date || null,
-        has_images: Boolean(item.has_images),
-        has_video: Boolean(item.has_video),
-        verified_purchase: Boolean(item.verified_purchase),
+        rating,
+        date,
+        has_images: typeof item.has_images === "boolean" ? item.has_images : null,
+        has_video: typeof item.has_video === "boolean" ? item.has_video : null,
+        verified_purchase:
+          typeof item.verified_purchase === "boolean" ? item.verified_purchase : null,
       });
 
       if (result.length >= 100) break;
@@ -1117,31 +1317,43 @@ function deduplicateAndFormat(rawReviews) {
 
 /**
  * Main review extraction function.
- * Implements a prioritized extraction strategy:
- * 0. Indian e-commerce platform-specific selectors (Amazon India, Flipkart, Meesho)
- * 1. JSON-LD / schema.org Review and AggregateRating blocks
- * 2. Elements with itemprop='reviewBody' or review + (body/text/content) attributes
- * 3. Fallback: repeated sibling blocks with star rating pattern + 40-3000 chars text
+ * Implements structured-data-first extraction, followed by generic extractors,
+ * then site-specific adapters (Amazon India, Flipkart, Meesho), and finally
+ * repeated sibling fallback.
  *
- * @returns {{ reviews: Array<{id: string, text: string, rating: number|null, date: string|null, has_images: boolean, has_video: boolean, verified_purchase: boolean}>, seller_info: { name: string, rating: number|null } | null }}
+ * @returns {{ reviews: Array<object>, seller_info: { name: string|null, rating: number|null, platform: string } | null }}
  */
 function extractReviews() {
-  // Strategy 0: Platform-specific extraction (Amazon India, Flipkart, Meesho)
-  let rawReviews = extractFromPlatformSelectors();
+  const seenElements = new Set();
 
-  // Strategy a: JSON-LD and Schema.org Microdata
+  // 1. Structured-data-first: JSON-LD and Schema.org Microdata
+  const rawReviews = extractFromSchema(seenElements);
+
+  // 2. Generic cross-site card & semantic attribute extraction (when structured data absent)
   if (rawReviews.length === 0) {
-    rawReviews = extractFromSchema();
+    rawReviews.push(...extractFromGenericSelectors(seenElements));
+  }
+  if (rawReviews.length === 0) {
+    rawReviews.push(...extractFromSemanticAttributes(seenElements));
   }
 
-  // Strategy b: Semantic attributes (reviewBody, data-hook review-body, etc.)
-  if (rawReviews.length === 0) {
-    rawReviews = extractFromSemanticAttributes();
+  // 3. Site-specific adapters (Amazon India, Flipkart, Meesho)
+  // Run when no generic/structured reviews were found OR to capture site-specific DOM cards
+  // not covered by JSON-LD (deduplicated via seenElements & deduplicateAndFormat).
+  const hasSiteMarkers = Boolean(
+    document.querySelector(
+      `${SELECTORS.amazon.reviewCard}, ${SELECTORS.flipkart.reviewCard}, ${SELECTORS.meesho.reviewCard}`
+    )
+  );
+  if (rawReviews.length === 0 || hasSiteMarkers) {
+    rawReviews.push(...extractAmazonReviews(seenElements));
+    rawReviews.push(...extractFlipkartReviews(seenElements));
+    rawReviews.push(...extractMeeshoReviews(seenElements));
   }
 
-  // Strategy c: Fallback repeated sibling blocks
+  // 4. Final fallback: repeated sibling blocks with star pattern
   if (rawReviews.length === 0) {
-    rawReviews = extractFromRepeatedSiblings();
+    rawReviews.push(...extractFromRepeatedSiblings(seenElements));
   }
 
   const finalReviews = deduplicateAndFormat(rawReviews);
@@ -1155,9 +1367,82 @@ function extractReviews() {
   };
 }
 
+/**
+ * Bounded MutationObserver wrapper around extractReviews() to capture lazy-loaded
+ * visible reviews rendered shortly after injection without bypassing access gates.
+ *
+ * @param {object} [options]
+ * @param {number} [options.maxWaitMs=600] - Maximum observation duration (capped at 1500ms).
+ * @param {number} [options.idleMs=180] - Resolve early after DOM settles for idleMs.
+ * @param {number} [options.maxMutations=40] - Maximum DOM mutations to observe before disconnecting.
+ * @returns {Promise<{ reviews: Array<object>, seller_info: object | null }>}
+ */
+function extractReviewsWithObserver(options = {}) {
+  const maxWaitMs = Math.max(0, Math.min(1500, Number(options.maxWaitMs ?? 600)));
+  const idleMs = Math.max(50, Math.min(500, Number(options.idleMs ?? 180)));
+  const maxMutations = Math.max(1, Math.min(100, Number(options.maxMutations ?? 40)));
+
+  const initial = extractReviews();
+  const rootNode = typeof document !== "undefined" ? (document.body || document.documentElement) : null;
+
+  if (
+    maxWaitMs === 0 ||
+    typeof MutationObserver === "undefined" ||
+    !rootNode
+  ) {
+    return Promise.resolve(initial);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let mutationCount = 0;
+    let idleTimer = null;
+    let hardTimer = null;
+    let observer = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (idleTimer) clearTimeout(idleTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+      if (observer) {
+        try {
+          observer.disconnect();
+        } catch (_) {
+          // Ignore disconnect errors
+        }
+      }
+      resolve(extractReviews());
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(finish, idleMs);
+    };
+
+    observer = new MutationObserver((mutations) => {
+      mutationCount += Array.isArray(mutations) ? mutations.length : 1;
+      if (mutationCount >= maxMutations) {
+        finish();
+        return;
+      }
+      resetIdleTimer();
+    });
+
+    try {
+      observer.observe(rootNode, { childList: true, subtree: true });
+      hardTimer = setTimeout(finish, maxWaitMs);
+      resetIdleTimer();
+    } catch (_) {
+      finish();
+    }
+  });
+}
+
 // Attach to window for executeScript in Chrome Extension MV3
 if (typeof window !== "undefined") {
   window.extractReviews = extractReviews;
+  window.extractReviewsWithObserver = extractReviewsWithObserver;
   window.SELECTORS = SELECTORS;
   window.extractSellerInfo = extractSellerInfo;
   window.extractIndicatorsFromContainer = extractIndicatorsFromContainer;
@@ -1168,14 +1453,21 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     SELECTORS,
     extractReviews,
+    extractReviewsWithObserver,
     extractSellerInfo,
     extractIndicatorsFromContainer,
+    extractAmazonReviews,
+    extractFlipkartReviews,
+    extractMeeshoReviews,
+    extractFromGenericSelectors,
     extractFromPlatformSelectors,
     extractReviewBodyText,
     sanitizeReviewText,
     cleanText,
     parseRating,
     parseDate,
+    isElementVisible,
+    normalizeReviewId,
     extractFromSchema,
     extractFromSemanticAttributes,
     extractFromRepeatedSiblings,

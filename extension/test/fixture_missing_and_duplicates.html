@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Missing Fields &amp; Duplicates Fixture | ReviewLens</title>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Product",
+    "name": "Example Kettle",
+    "review": [
+      {
+        "@type": "Review",
+        "@id": "https://example.com/private/user@example.com",
+        "reviewBody": "Heats water rapidly and shuts off automatically when boiling.",
+        "reviewRating": { "@type": "Rating", "ratingValue": "5" },
+        "datePublished": "2026-11-01"
+      },
+      {
+        "@type": "Review",
+        "reviewBody": "Heats water rapidly and shuts off automatically when boiling.",
+        "reviewRating": { "@type": "Rating", "ratingValue": "5" }
+      },
+      {
+        "@type": "Review",
+        "reviewBody": "Compact kettle with minimal plastic smell after rinsing."
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <article itemscope itemtype="https://schema.org/Review" id="dom-dup-1">
+    <div itemprop="reviewBody">Compact kettle with minimal plastic smell after rinsing.</div>
+  </article>
+</body>
+</html>

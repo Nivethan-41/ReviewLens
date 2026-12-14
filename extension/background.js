@@ -123,12 +123,19 @@ async function extractReviewsFromActiveTab() {
     };
   }
 
-  // 4. Invoke extractReviews() in the active tab context
+  // 4. Invoke bounded extraction in the active tab context
   let extraction = null;
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: () => {
+      func: async () => {
+        if (typeof window.extractReviewsWithObserver === "function") {
+          return await window.extractReviewsWithObserver({
+            maxWaitMs: 600,
+            idleMs: 180,
+            maxMutations: 40,
+          });
+        }
         if (typeof window.extractReviews === "function") {
           return window.extractReviews();
         }

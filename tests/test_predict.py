@@ -53,11 +53,24 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
 
     for r in results:
         assert isinstance(r, dict)
-        assert set(r.keys()) == {"id", "label", "confidence", "reasons"}
+        expected_result_keys = {
+            "id",
+            "label",
+            "predicted_class",
+            "confidence",
+            "uncertainty_reason",
+            "calibration_status",
+            "model_version",
+            "reasons",
+        }
+        assert set(r.keys()) == expected_result_keys
         assert isinstance(r["id"], str)
         assert r["label"] in {"genuine", "suspicious", "uncertain"}
+        assert r["predicted_class"] in {"genuine", "suspicious", "unknown"}
         assert isinstance(r["confidence"], float)
         assert 0.5 <= r["confidence"] <= 1.0
+        assert r["calibration_status"] in {"calibrated", "uncalibrated", "unavailable"}
+        assert isinstance(r["model_version"], str) and r["model_version"]
 
         # Reasons list
         assert isinstance(r["reasons"], list)
@@ -84,6 +97,10 @@ def test_analyze_output_schema_matches_prd_contract(model_service: ModelService)
         "media_review_pct",
         "volume_risk",
         "seller_confidence",
+        "near_duplicate_count",
+        "near_duplicate_groups",
+        "near_duplicate_matches",
+        "signals",
     }
     assert set(summary.keys()) == expected_summary_keys
 

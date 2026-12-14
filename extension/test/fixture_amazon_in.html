@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Sanitized Amazon India Fixture | ReviewLens</title>
+</head>
+<body>
+  <div id="merchant-info">
+    <span>Sold by</span>
+    <a id="sellerProfileTriggerId" href="#seller">Example Electronics Retail</a>
+    <span data-hook="seller-rating">4.6 out of 5 stars</span>
+  </div>
+
+  <div id="cm-cr-dp-review-list">
+    <!-- Review 1: Verified Purchase + Photo + Email PII in body to test scrubbing -->
+    <div data-hook="review" id="amz-fix-1">
+      <div data-hook="genome-widget"><span class="a-profile-name">Reviewer One</span></div>
+      <i data-hook="review-star-rating"><span class="a-icon-alt">5.0 out of 5 stars</span></i>
+      <span data-hook="review-title">Great battery backup</span>
+      <span data-hook="review-date">Reviewed in India on 2026-11-02</span>
+      <span data-hook="avp-badge">Verified Purchase</span>
+      <div data-hook="review-body">
+        <span>Battery easily lasts 18 hours on a single charge. Contact support@example.com if needed.</span>
+      </div>
+      <div class="review-image-tile-section">
+        <img class="review-image-tile" data-hook="review-image-tile" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Photo">
+      </div>
+    </div>
+
+    <!-- Review 2: Video + Missing Date + Unverified -->
+    <div data-hook="review" id="amz-fix-2">
+      <div data-hook="genome-widget"><span class="a-profile-name">Reviewer Two</span></div>
+      <i data-hook="review-star-rating"><span class="a-icon-alt">3.0 out of 5 stars</span></i>
+      <div data-hook="review-body">
+        <span>Decent build for the price, though cable is slightly short.</span>
+      </div>
+      <div data-hook="review-video">
+        <video src="sample.mp4"></video>
+      </div>
+    </div>
+
+    <!-- Review 3: Duplicate text of Review 1 (must be deduplicated) -->
+    <div data-hook="review" id="amz-fix-1-dup">
+      <i data-hook="review-star-rating"><span class="a-icon-alt">5.0 out of 5 stars</span></i>
+      <div data-hook="review-body">
+        <span>Battery easily lasts 18 hours on a single charge. Contact support@example.com if needed.</span>
+      </div>
+    </div>
+
+    <!-- Review 4: Hidden element (must NOT be extracted) -->
+    <div data-hook="review" id="amz-fix-hidden" style="display: none;">
+      <i data-hook="review-star-rating"><span class="a-icon-alt">5.0 out of 5 stars</span></i>
+      <div data-hook="review-body">
+        <span>Hidden template review that is not visible to users.</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

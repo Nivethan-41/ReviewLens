@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Sanitized Meesho Fixture | ReviewLens</title>
+</head>
+<body>
+  <div class="SupplierCard">
+    <span class="supplier-name">Example Apparel House</span>
+    <span class="SupplierRating">4.1 ★</span>
+  </div>
+
+  <!-- Review 1: Full metadata with image -->
+  <div class="ReviewCard" id="msh-fix-1">
+    <div class="RatingBadge">4.0 ★</div>
+    <p class="ReviewText">Cotton fabric is breathable and stitching held up well after two washes.</p>
+    <span class="ReviewDate">2026-10-19</span>
+    <span class="VerifiedBadge">Verified Purchase</span>
+    <div class="ReviewImages">
+      <img class="review-image" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Meesho photo">
+    </div>
+  </div>
+
+  <!-- Review 2: Missing rating, date, media, and verified badge -->
+  <div class="ReviewCard" id="msh-fix-2">
+    <p class="ReviewText">Color is slightly darker than shown in the listing photo.</p>
+  </div>
+
+  <!-- Review 3: Duplicate of Review 2 -->
+  <div class="ReviewCard" id="msh-fix-2-dup">
+    <p class="ReviewText">Color is slightly darker than shown in the listing photo.</p>
+  </div>
+</body>
+</html>

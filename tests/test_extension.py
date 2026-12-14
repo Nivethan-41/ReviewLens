@@ -496,12 +496,17 @@ def test_content_js_selectors_and_functions_via_node(extension_dir: Path) -> Non
         process.exit(1);
     }}
 
-    // 4. Verify deduplicateAndFormat defaults
+    // 4. Verify deduplicateAndFormat preserves null for unknown values and booleans when provided
     const out = c.deduplicateAndFormat([
-        {{ text: 'High quality product that meets all specifications.', rating: 4 }}
+        {{ text: 'High quality product that meets all specifications.', rating: 4 }},
+        {{ text: 'Verified review with explicit media flags.', rating: 5, has_images: true, has_video: false, verified_purchase: true }}
     ]);
-    if (out.length !== 1 || out[0].has_images !== false || out[0].has_video !== false || out[0].verified_purchase !== false) {{
-        console.error('Failed default values in deduplicateAndFormat');
+    if (out.length !== 2 || out[0].has_images !== null || out[0].has_video !== null || out[0].verified_purchase !== null || out[0].date !== null) {{
+        console.error('Failed null-for-unknown values in deduplicateAndFormat', out);
+        process.exit(1);
+    }}
+    if (out[1].has_images !== true || out[1].has_video !== false || out[1].verified_purchase !== true) {{
+        console.error('Failed explicit boolean values in deduplicateAndFormat', out);
         process.exit(1);
     }}
 

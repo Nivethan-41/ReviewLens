@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Sanitized Flipkart Fixture | ReviewLens</title>
+</head>
+<body>
+  <div id="sellerName">
+    <span class="_1RLviY">
+      <span>ExampleMart Retail</span>
+      <div class="_3LWZlK">4.3 ★</div>
+    </span>
+  </div>
+
+  <!-- Card 1: Nested _27M-vq > _2wzgFH with photo and Certified Buyer -->
+  <div class="_27M-vq" id="fk-fix-1">
+    <div class="col _2wzgFH">
+      <div class="_3LWZlK">5 ★</div>
+      <div class="t-ZTKy"><div>Sturdy stainless steel body and heats water within three minutes.</div></div>
+      <div class="_2tNq8e"><img class="_3kidjx" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="Customer photo"></div>
+      <div class="_2mcSum"><span>Certified Buyer</span></div>
+      <p class="_2sc7ZR">2026-10-25</p>
+    </div>
+  </div>
+
+  <!-- Card 2: Missing rating & date, with video -->
+  <div class="_27M-vq" id="fk-fix-2">
+    <div class="col _2wzgFH">
+      <div class="ZmyHeo">Lid latch works smoothly and does not leak when tilted.</div>
+      <div class="_30kQv0"><video src="fk.mp4"></video></div>
+    </div>
+  </div>
+
+  <!-- Card 3: Duplicate of Card 1 -->
+  <div class="_27M-vq" id="fk-fix-1-dup">
+    <div class="col _2wzgFH">
+      <div class="_3LWZlK">5 ★</div>
+      <div class="t-ZTKy"><div>Sturdy stainless steel body and heats water within three minutes.</div></div>
+    </div>
+  </div>
+
+  <!-- Non-review generic Flipkart layout wrapper (must NOT be misread as review) -->
+  <div class="_1AtVbE">
+    <span>Free delivery tomorrow on orders above 499.</span>
+  </div>
+</body>
+</html>

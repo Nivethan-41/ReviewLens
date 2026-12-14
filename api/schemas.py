@@ -137,11 +137,27 @@ class ReviewResult(BaseModel):
         ...,
         description="Classification outcome: 'suspicious', 'genuine', or 'uncertain'.",
     )
-    confidence: float = Field(
-        ...,
+    predicted_class: Optional[str] = Field(
+        default=None,
+        description="Underlying predicted class ('suspicious', 'genuine', or 'unknown') prior to uncertainty gating.",
+    )
+    confidence: Optional[float] = Field(
+        default=None,
         ge=0.0,
         le=1.0,
-        description="Confidence score between 0.0 and 1.0.",
+        description="Confidence score between 0.0 and 1.0, or null when probability calibration is unavailable.",
+    )
+    uncertainty_reason: Optional[str] = Field(
+        default=None,
+        description="Reason code when label is 'uncertain' (e.g., 'borderline_probability', 'short_text', 'out_of_domain_text', 'empty_or_invalid_text', 'calibration_unavailable').",
+    )
+    calibration_status: Optional[str] = Field(
+        default=None,
+        description="Probability calibration status: 'calibrated', 'uncalibrated', or 'unavailable'.",
+    )
+    model_version: Optional[str] = Field(
+        default=None,
+        description="Model version used for the prediction.",
     )
     reasons: List[ReasonOut] = Field(
         default_factory=list,
@@ -205,6 +221,23 @@ class Summary(BaseModel):
     seller_confidence: Optional[float] = Field(
         default=None,
         description="Seller confidence score (0-100) if seller information was provided.",
+    )
+    near_duplicate_count: Optional[int] = Field(
+        default=0,
+        ge=0,
+        description="Number of unique reviews involved in detected near-duplicate or exact-duplicate groups.",
+    )
+    near_duplicate_groups: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Connected duplicate groups with group_id, review_ids, max_similarity, and match_type.",
+    )
+    near_duplicate_matches: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Matched duplicate pairs with review_id, matched_review_id, similarity, match_type, and duplicate_group.",
+    )
+    signals: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Structured explainable batch signals (rating_distribution, review_bursts, repeated_promotional_wording, review_specificity).",
     )
 
 

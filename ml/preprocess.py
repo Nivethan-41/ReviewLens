@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import tempfile
 import unicodedata
 from typing import Any
 
@@ -79,23 +80,30 @@ NEGATION_WORDS: frozenset[str] = frozenset({
 })
 
 def _configure_nltk_data_paths() -> Path:
-    """Register bundled project NLTK data path and private home fallback for serverless runtimes."""
+    """Register bundled project NLTK data path and private fallback directories for serverless runtimes."""
     project_nltk_dir = Path(__file__).resolve().parent.parent / "nltk_data"
     env_nltk_dir = Path(os.environ["NLTK_DATA"]) if os.getenv("NLTK_DATA") else None
     home_nltk_dir = Path.home() / "nltk_data"
+    uid = os.getuid() if hasattr(os, "getuid") else "user"
+    private_tmp_nltk_dir = Path(tempfile.gettempdir()) / f"reviewlens_nltk_{uid}"
 
-    # Put bundled project nltk_data and explicit env path first (never /tmp, which NLTK 3.10+ rejects as group/world-writable).
-    for candidate in (project_nltk_dir, env_nltk_dir, home_nltk_dir):
+    # Put bundled project nltk_data and explicit env path first (never shared /tmp root, which NLTK 3.10+ rejects).
+    for candidate in (project_nltk_dir, env_nltk_dir, home_nltk_dir, private_tmp_nltk_dir):
         if candidate is not None:
             cand_str = str(candidate)
             if cand_str not in nltk.data.path:
                 nltk.data.path.insert(0, cand_str)
 
-    for writable_candidate in (env_nltk_dir, home_nltk_dir):
+    for writable_candidate in (env_nltk_dir, home_nltk_dir, private_tmp_nltk_dir):
         if writable_candidate is None:
             continue
         try:
             writable_candidate.mkdir(parents=True, exist_ok=True)
+            if writable_candidate == private_tmp_nltk_dir:
+                try:
+                    os.chmod(writable_candidate, 0o700)
+                except OSError:
+                    pass
             if os.access(writable_candidate, os.W_OK):
                 return writable_candidate
         except OSError:

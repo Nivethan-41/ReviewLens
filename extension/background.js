@@ -723,21 +723,30 @@ async function handleAnalyzeRequest(message = {}) {
   if (!response.ok) {
     let errorDetail = "";
     try {
-      const errJson = await response.json();
-      errorDetail = errJson.detail || JSON.stringify(errJson);
-    } catch (_) {
-      try {
-        errorDetail = await response.text();
-      } catch (_err2) {
-        errorDetail = "";
+      if (typeof response.text === "function") {
+        const rawText = await response.text();
+        if (rawText) {
+          try {
+            const errJson = JSON.parse(rawText);
+            errorDetail = (errJson && errJson.detail) ? String(errJson.detail) : JSON.stringify(errJson);
+          } catch (_) {
+            errorDetail = rawText.replace(/\s+/g, " ").trim().slice(0, 200);
+          }
+        }
+      } else if (typeof response.json === "function") {
+        const errJson = await response.json();
+        errorDetail = (errJson && errJson.detail) ? String(errJson.detail) : JSON.stringify(errJson);
       }
+    } catch (_) {
+      errorDetail = "";
     }
+    const detailSuffix = errorDetail ? `: ${errorDetail}` : "";
     console.error(`[ReviewLens ServiceWorker] HTTP ${response.status}:`, errorDetail);
     return {
       success: false,
       error: "HTTP_ERROR",
       status: response.status,
-      message: `Backend API error (${response.status}): ${errorDetail}`,
+      message: `Backend API error (${response.status})${detailSuffix}`,
       reviewsCount: reviews.length,
       requestId,
       tabId: resolvedTabId,

@@ -14,8 +14,10 @@ __pycache__/
 data/raw/*
 !data/raw/.gitkeep
 
-# Model artifacts
+# Model artifacts (keep production model.joblib & features.joblib tracked for serverless Git deploys)
 models/*.joblib
+!models/model.joblib
+!models/features.joblib
 
 # Node modules
 node_modules/
@@ -44,8 +46,12 @@ scratch/
 .DS_Store
 Thumbs.db
 
-# Vercel / local secrets / downloaded NLTK data
+# Vercel / local secrets / downloaded NLTK data (keep bundled runtime corpora tracked)
 .vercel/
 .env*
 !.env.example
-nltk_data/
+nltk_data/*
+!nltk_data/corpora/
+nltk_data/corpora/*
+!nltk_data/corpora/stopwords/
+!nltk_data/corpora/wordnet.zip

@@ -143,6 +143,21 @@ const bg = sandbox.module.exports;
   }});
   const err422Calls = fetchCalls.length;
 
+  // 5b. Non-JSON 500 plain-text response preserves error detail without double-reading stream
+  fetchCalls = [];
+  mockFetchHandler = async () => ({{
+    ok: false,
+    status: 500,
+    text: async () => "A server error has occurred\\n\\nFUNCTION_INVOCATION_FAILED",
+    json: async () => {{ throw new Error("body stream already read"); }},
+  }});
+  const err500TextRes = await bg.handleAnalyzeRequest({{
+    requestId: "req_500_text",
+    tabId: 10,
+    url: "https://www.amazon.in/dp/B09TEST123",
+    reviews: [{{ id: "r1", text: "Solid steel bottle." }}],
+  }});
+
   // 6. Timeout aborts cleanly and reports REQUEST_TIMEOUT
   fetchCalls = [];
   const timeoutRes = await bg.fetchWithTimeoutAndRetry(
@@ -202,6 +217,7 @@ const bg = sandbox.module.exports;
     err422Error: err422Res.error,
     err422Status: err422Res.status,
     err422Calls,
+    err500TextMessage: err500TextRes.message,
     timeoutRes,
     invalidSchemaError: invalidSchemaRes.error,
     offlineError: offlineRes.error,
@@ -233,6 +249,7 @@ const bg = sandbox.module.exports;
     assert out["staleExtract"]["success"] is False and out["staleExtract"]["error"] == "STALE_PAGE_CONTEXT"
     assert out["retry503Success"] is True and out["retry503ReqId"] == "req_retry" and out["retry503Calls"] == 2
     assert out["err422Error"] == "HTTP_ERROR" and out["err422Status"] == 422 and out["err422Calls"] == 1
+    assert "FUNCTION_INVOCATION_FAILED" in out["err500TextMessage"]
     assert out["timeoutRes"]["ok"] is False and out["timeoutRes"]["errorCode"] == "REQUEST_TIMEOUT" and out["timeoutRes"]["attempts"] == 2
     assert out["invalidSchemaError"] == "INVALID_API_RESPONSE"
     assert out["offlineError"] == "SERVER_OFFLINE"

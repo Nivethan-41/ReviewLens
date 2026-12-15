@@ -16,7 +16,6 @@ from typing import Any, Dict, List, Optional
 
 from dateutil import parser as dateutil_parser
 import numpy as np
-import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 

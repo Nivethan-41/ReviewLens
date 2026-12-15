@@ -1,0 +1,271 @@
+{
+  "evaluation_timestamp": "2026-12-15T02:50:24.792437+00:00",
+  "random_seed": 42,
+  "model_version": "0.1.0",
+  "evaluation_mode": "qualitative_smoke_only_unlabeled",
+  "source_description": "in_memory_cross_platform_records",
+  "total_samples": 13,
+  "accuracy_measurable_platforms": [],
+  "unmeasured_platforms": [
+    "amazon_in",
+    "flipkart",
+    "meesho"
+  ],
+  "platforms": [
+    {
+      "platform": "amazon_in",
+      "sample_size": 5,
+      "label_provenance": [
+        "unlabeled_local_sandbox_fixture"
+      ],
+      "accuracy_measurable": false,
+      "metrics_status": "unmeasured_no_credible_labels",
+      "explicit_notice": "Accuracy cannot be measured because credible ground-truth labels are unavailable; results represent qualitative smoke diagnostics only and do not measure generalization.",
+      "training_isolation": {
+        "checked_against_sources": [
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\train.csv",
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\val.csv"
+        ],
+        "exact_overlap_count": 0,
+        "normalized_overlap_count": 0,
+        "near_duplicate_count": 0,
+        "is_disjoint": true
+      },
+      "predicted_distribution": {
+        "genuine": 0,
+        "suspicious": 4,
+        "uncertain": 1
+      },
+      "uncertainty_rate": 0.2,
+      "language_distribution": {
+        "ascii_english_like": 5
+      },
+      "binary_metrics": null,
+      "uncertain_coverage": null,
+      "failure_modes": {
+        "short_review_count": 0,
+        "short_review_rate": 0.0,
+        "non_ascii_or_mixed_count": 0,
+        "non_ascii_or_mixed_rate": 0.0,
+        "uncertainty_reason_counts": {
+          "borderline_probability": 1
+        },
+        "short_review_errors": null,
+        "non_ascii_errors": null,
+        "false_positives": null,
+        "false_negatives": null
+      },
+      "sample_diagnostics": [
+        {
+          "id": "amz-fix-1",
+          "predicted_label": "suspicious",
+          "confidence": 0.7462,
+          "uncertainty_reason": null,
+          "word_count": 13,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "amz-fix-2",
+          "predicted_label": "uncertain",
+          "confidence": 0.5178,
+          "uncertainty_reason": "borderline_probability",
+          "word_count": 10,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "amz-review-1",
+          "predicted_label": "suspicious",
+          "confidence": 0.5819,
+          "uncertainty_reason": null,
+          "word_count": 20,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "amz-review-2",
+          "predicted_label": "suspicious",
+          "confidence": 0.713,
+          "uncertainty_reason": null,
+          "word_count": 16,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "amz-review-3",
+          "predicted_label": "suspicious",
+          "confidence": 0.7457,
+          "uncertainty_reason": null,
+          "word_count": 19,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        }
+      ]
+    },
+    {
+      "platform": "flipkart",
+      "sample_size": 5,
+      "label_provenance": [
+        "unlabeled_local_sandbox_fixture"
+      ],
+      "accuracy_measurable": false,
+      "metrics_status": "unmeasured_no_credible_labels",
+      "explicit_notice": "Accuracy cannot be measured because credible ground-truth labels are unavailable; results represent qualitative smoke diagnostics only and do not measure generalization.",
+      "training_isolation": {
+        "checked_against_sources": [
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\train.csv",
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\val.csv"
+        ],
+        "exact_overlap_count": 0,
+        "normalized_overlap_count": 0,
+        "near_duplicate_count": 0,
+        "is_disjoint": true
+      },
+      "predicted_distribution": {
+        "genuine": 0,
+        "suspicious": 4,
+        "uncertain": 1
+      },
+      "uncertainty_rate": 0.2,
+      "language_distribution": {
+        "ascii_english_like": 5
+      },
+      "binary_metrics": null,
+      "uncertain_coverage": null,
+      "failure_modes": {
+        "short_review_count": 0,
+        "short_review_rate": 0.0,
+        "non_ascii_or_mixed_count": 0,
+        "non_ascii_or_mixed_rate": 0.0,
+        "uncertainty_reason_counts": {
+          "borderline_probability": 1
+        },
+        "short_review_errors": null,
+        "non_ascii_errors": null,
+        "false_positives": null,
+        "false_negatives": null
+      },
+      "sample_diagnostics": [
+        {
+          "id": "fk-fix-1",
+          "predicted_label": "suspicious",
+          "confidence": 0.5518,
+          "uncertainty_reason": null,
+          "word_count": 10,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "fk-fix-2",
+          "predicted_label": "uncertain",
+          "confidence": 0.5433,
+          "uncertainty_reason": "borderline_probability",
+          "word_count": 10,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "fk-review-1",
+          "predicted_label": "suspicious",
+          "confidence": 0.9051,
+          "uncertainty_reason": null,
+          "word_count": 16,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "fk-review-2",
+          "predicted_label": "suspicious",
+          "confidence": 0.6122,
+          "uncertainty_reason": null,
+          "word_count": 14,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "fk-review-3",
+          "predicted_label": "suspicious",
+          "confidence": 0.5894,
+          "uncertainty_reason": null,
+          "word_count": 14,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        }
+      ]
+    },
+    {
+      "platform": "meesho",
+      "sample_size": 3,
+      "label_provenance": [
+        "unlabeled_local_sandbox_fixture"
+      ],
+      "accuracy_measurable": false,
+      "metrics_status": "unmeasured_no_credible_labels",
+      "explicit_notice": "Accuracy cannot be measured because credible ground-truth labels are unavailable; results represent qualitative smoke diagnostics only and do not measure generalization.",
+      "training_isolation": {
+        "checked_against_sources": [
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\train.csv",
+          "E:\\Programming\\MINIPROJECT-GRP2\\ReviewLens\\data\\processed\\val.csv"
+        ],
+        "exact_overlap_count": 0,
+        "normalized_overlap_count": 0,
+        "near_duplicate_count": 0,
+        "is_disjoint": true
+      },
+      "predicted_distribution": {
+        "genuine": 1,
+        "suspicious": 1,
+        "uncertain": 1
+      },
+      "uncertainty_rate": 0.3333,
+      "language_distribution": {
+        "ascii_english_like": 3
+      },
+      "binary_metrics": null,
+      "uncertain_coverage": null,
+      "failure_modes": {
+        "short_review_count": 0,
+        "short_review_rate": 0.0,
+        "non_ascii_or_mixed_count": 0,
+        "non_ascii_or_mixed_rate": 0.0,
+        "uncertainty_reason_counts": {
+          "borderline_probability": 1
+        },
+        "short_review_errors": null,
+        "non_ascii_errors": null,
+        "false_positives": null,
+        "false_negatives": null
+      },
+      "sample_diagnostics": [
+        {
+          "id": "msh-fix-1",
+          "predicted_label": "genuine",
+          "confidence": 0.7032,
+          "uncertainty_reason": null,
+          "word_count": 12,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "msh-fix-2",
+          "predicted_label": "uncertain",
+          "confidence": 0.5254,
+          "uncertainty_reason": "borderline_probability",
+          "word_count": 10,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        },
+        {
+          "id": "msh-review-1",
+          "predicted_label": "suspicious",
+          "confidence": 0.6909,
+          "uncertainty_reason": null,
+          "word_count": 14,
+          "is_short": false,
+          "script_category": "ascii_english_like"
+        }
+      ]
+    }
+  ]
+}

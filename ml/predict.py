@@ -26,11 +26,13 @@ from ml.config import (
     UNCERTAIN_UPPER,
 )
 from ml.explain import (
+    _extract_word_vocabulary,
     check_feature_attribution_support,
     classify_probability,
     classify_with_uncertainty,
     explain_review,
     inspect_calibration_status,
+    prepare_language_explain_context,
 )
 from ml.reliability import (
     compute_reliability,
@@ -174,8 +176,15 @@ class ModelService:
             raise RuntimeError(f"Failed to load model artifact from '{self.model_path}': {e}") from e
 
         cal_info = inspect_calibration_status(self.pipeline)
+        self._cal_info: dict[str, Any] = cal_info
         self.calibration_status: str = cal_info["calibration_status"]
         self.model_version: str = cal_info["model_version"]
+        self._word_vocab: Optional[set[str]] = _extract_word_vocabulary(self.pipeline)
+        self._attr_supported: bool = check_feature_attribution_support(self.pipeline)
+        try:
+            self._lang_explain_ctx: Optional[dict[str, Any]] = prepare_language_explain_context(self.pipeline)
+        except Exception:
+            self._lang_explain_ctx = None
         self._lock = threading.Lock()
 
     def analyze(
@@ -305,19 +314,36 @@ class ModelService:
             cleaned_item["is_extraction_artifact"] = bool(artifact_flags[idx])
             cleaned_reviews.append(cleaned_item)
 
-        # Batch prediction with thread safety
+        # Single-pass batch feature extraction + prediction (avoids re-vectorizing per review in explain_review)
         texts = [r["text"] for r in cleaned_reviews]
+        X_batch: Optional[Any] = None
         with self._lock:
-            has_proba = hasattr(self.pipeline, "predict_proba")
-            if has_proba:
-                probs = self.pipeline.predict_proba(texts)
-                raw_preds = None
+            named_steps = getattr(self.pipeline, "named_steps", None)
+            feature_step = named_steps.get("features") if isinstance(named_steps, dict) else None
+            clf_step = named_steps.get("classifier") if isinstance(named_steps, dict) else None
+            if feature_step is not None and clf_step is not None:
+                X_batch = feature_step.transform(texts)
+                has_proba = hasattr(clf_step, "predict_proba")
+                if has_proba:
+                    probs = clf_step.predict_proba(X_batch)
+                    raw_preds = None
+                else:
+                    probs = None
+                    raw_preds = clf_step.predict(X_batch)
             else:
-                probs = None
-                raw_preds = self.pipeline.predict(texts)
+                has_proba = hasattr(self.pipeline, "predict_proba")
+                if has_proba:
+                    probs = self.pipeline.predict_proba(texts)
+                    raw_preds = None
+                else:
+                    probs = None
+                    raw_preds = self.pipeline.predict(texts)
 
-        attr_supported = check_feature_attribution_support(self.pipeline)
+        attr_supported = self._attr_supported
         feature_attribution_status = "available" if attr_supported else "unavailable"
+        cal_info = self._cal_info
+        word_vocab = self._word_vocab
+        lang_ctx = self._lang_explain_ctx
 
         results: list[dict[str, Any]] = []
         for idx, cleaned_item in enumerate(cleaned_reviews):
@@ -340,18 +366,22 @@ class ModelService:
                 uncertain_label="uncertain",
                 min_words=min_words,
                 min_chars=min_chars,
+                precomputed_vocab=word_vocab,
+                precomputed_cal_info=cal_info,
             )
 
-            with self._lock:
-                raw_reasons = explain_review(
-                    cleaned_item["text"],
-                    self.pipeline,
-                    top_k=3,
-                    has_images=cleaned_item["has_images"],
-                    has_video=cleaned_item["has_video"],
-                    verified_purchase=cleaned_item["verified_purchase"],
-                    precomputed_cls=cls_info,
-                )
+            x_row = X_batch[idx] if X_batch is not None else None
+            raw_reasons = explain_review(
+                cleaned_item["text"],
+                self.pipeline,
+                top_k=3,
+                has_images=cleaned_item["has_images"],
+                has_video=cleaned_item["has_video"],
+                verified_purchase=cleaned_item["verified_purchase"],
+                precomputed_cls=cls_info,
+                precomputed_x_row=x_row,
+                precomputed_context=lang_ctx,
+            )
 
             reasons = [
                 {

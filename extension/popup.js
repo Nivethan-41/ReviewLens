@@ -2130,7 +2130,11 @@
 
               if (!analyzeRes.success) {
                 if (analyzeRes.error === "SERVER_OFFLINE") {
-                  showError("Server Offline", "Start the ReviewLens server: make serve", true);
+                  const defaultOfflineMsg =
+                    typeof CONFIG !== "undefined" && CONFIG.ACTIVE_ENV === "production"
+                      ? "ReviewLens cloud API is unreachable over HTTPS. Check your network and retry."
+                      : "Start the ReviewLens server: make serve";
+                  showError("Server Offline", analyzeRes.message || defaultOfflineMsg, true);
                 } else if (analyzeRes.error === "REQUEST_TIMEOUT") {
                   showError(
                     "Request Timed Out",

@@ -12,11 +12,13 @@ import argparse
 import logging
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
 import joblib
 import numpy as np
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
+from scipy import sparse
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
@@ -162,6 +164,7 @@ def classify_probability(
 
 
 _ALPHA_WORD_RE = re.compile(r"[A-Za-z]+")
+_SHARED_STYLOMETRIC = StylometricFeatures()
 
 
 def _extract_word_vocabulary(pipeline: Any) -> Optional[set[str]]:
@@ -239,6 +242,7 @@ def assess_text_uncertainty(
     ood_min_known_tokens: int = OOD_MIN_KNOWN_WORD_TOKENS,
     ood_min_vocab_coverage: float = OOD_MIN_VOCAB_COVERAGE,
     ood_min_norm_tokens: int = OOD_MIN_NORM_TOKENS_FOR_CHECK,
+    precomputed_vocab: Optional[set[str]] = None,
 ) -> Optional[str]:
     """Assess whether text is empty/invalid, too short, or out-of-domain for confident scoring.
 
@@ -257,7 +261,7 @@ def assess_text_uncertainty(
     if len(alpha_words) < min_words or len(stripped) < min_chars:
         return "short_text"
 
-    vocab = _extract_word_vocabulary(pipeline)
+    vocab = precomputed_vocab if precomputed_vocab is not None else _extract_word_vocabulary(pipeline)
     if vocab is not None:
         norm_tokens = normalize_for_tfidf(stripped).split()
         if len(norm_tokens) >= ood_min_norm_tokens:
@@ -281,6 +285,8 @@ def classify_with_uncertainty(
     uncertain_label: str = "uncertain",
     min_words: int = MIN_WORDS_FOR_CONFIDENT_PREDICTION,
     min_chars: int = MIN_CHARS_FOR_CONFIDENT_PREDICTION,
+    precomputed_vocab: Optional[set[str]] = None,
+    precomputed_cal_info: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Classify a review with calibration checks, probability bounds, and text uncertainty gating.
 
@@ -292,10 +298,15 @@ def classify_with_uncertainty(
             f"Invalid uncertainty thresholds: [{threshold_lower}, {threshold_upper}]. Must satisfy 0.0 <= lower <= upper <= 1.0."
         )
 
-    cal_info = inspect_calibration_status(model_bundle) if model_bundle is not None else {
-        "calibration_status": "calibrated" if p_deceptive is not None else "unavailable",
-        "model_version": MODEL_VERSION,
-    }
+    if precomputed_cal_info is not None:
+        cal_info = precomputed_cal_info
+    elif model_bundle is not None:
+        cal_info = inspect_calibration_status(model_bundle)
+    else:
+        cal_info = {
+            "calibration_status": "calibrated" if p_deceptive is not None else "unavailable",
+            "model_version": MODEL_VERSION,
+        }
     calibration_status = cal_info["calibration_status"]
     model_version = cal_info["model_version"]
 
@@ -309,6 +320,7 @@ def classify_with_uncertainty(
         pipeline=pipeline,
         min_words=min_words,
         min_chars=min_chars,
+        precomputed_vocab=precomputed_vocab,
     )
 
     # Handle empty/invalid text before trusting model probabilities
@@ -448,60 +460,94 @@ def get_linear_coefficients(
     )
 
 
+def prepare_language_explain_context(
+    pipeline: Pipeline,
+    surrogate_model: Optional[Any] = None,
+) -> Optional[dict[str, Any]]:
+    """Precompute linear coefficients and word_tfidf feature index map once per pipeline."""
+    named_steps = getattr(pipeline, "named_steps", None)
+    if not isinstance(named_steps, dict):
+        return None
+    feature_pipeline = named_steps.get("features")
+    if feature_pipeline is None:
+        return None
+
+    coef, _ = get_linear_coefficients(pipeline, surrogate_model=surrogate_model)
+    feature_names = feature_pipeline.get_feature_names_out()
+    if len(feature_names) != len(coef):
+        return None
+
+    word_prefix = "word_tfidf__"
+    word_index_to_phrase: dict[int, str] = {
+        idx: name[len(word_prefix):].strip()
+        for idx, name in enumerate(feature_names)
+        if isinstance(name, str) and name.startswith(word_prefix)
+    }
+    return {
+        "coef": np.asarray(coef, dtype=float),
+        "word_index_to_phrase": word_index_to_phrase,
+    }
+
+
 def _extract_language_reason(
     text: str,
     pipeline: Pipeline,
     coef: np.ndarray,
     predicted_class: int,
     max_phrases: int = 3,
+    precomputed_x_row: Optional[Any] = None,
+    precomputed_context: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
-    """Generate a human-readable language reason from word TF-IDF contributions.
-
-    Args:
-        text: Review text.
-        pipeline: Trained Pipeline containing feature extraction step.
-        coef: Linear model coefficients corresponding to feature union.
-        predicted_class: 1 for deceptive, 0 for genuine.
-        max_phrases: Maximum number of n-grams to mention in sentence.
-
-    Returns:
-        Reason dictionary or None if no contributing phrases were found.
-    """
-    feature_pipeline = pipeline.named_steps.get("features")
-    if feature_pipeline is None:
-        return None
-
-    # Transform single review to get feature vector
-    x_feat = feature_pipeline.transform([text])
-    if hasattr(x_feat, "toarray"):
-        x_vec = x_feat.toarray()[0]
+    """Generate a human-readable language reason from word TF-IDF contributions."""
+    if precomputed_x_row is not None:
+        x_feat = precomputed_x_row
     else:
-        x_vec = np.asarray(x_feat)[0]
+        feature_pipeline = pipeline.named_steps.get("features")
+        if feature_pipeline is None:
+            return None
+        x_feat = feature_pipeline.transform([text])
 
-    feature_names = feature_pipeline.get_feature_names_out()
-    if len(feature_names) != len(coef):
-        return None
+    if precomputed_context is not None:
+        word_index_to_phrase = precomputed_context["word_index_to_phrase"]
+        coef_arr = precomputed_context["coef"]
+    else:
+        feature_pipeline = pipeline.named_steps.get("features")
+        if feature_pipeline is None:
+            return None
+        feature_names = feature_pipeline.get_feature_names_out()
+        if len(feature_names) != len(coef):
+            return None
+        word_prefix = "word_tfidf__"
+        word_index_to_phrase = {
+            idx: name[len(word_prefix):].strip()
+            for idx, name in enumerate(feature_names)
+            if isinstance(name, str) and name.startswith(word_prefix)
+        }
+        coef_arr = np.asarray(coef, dtype=float)
 
-    # Filter for word TF-IDF features present in the review (value > 0)
-    word_prefix = "word_tfidf__"
     word_contributions: list[tuple[str, float]] = []
-
-    for idx, (name, val) in enumerate(zip(feature_names, x_vec)):
-        if val <= 0.0 or not name.startswith(word_prefix):
-            continue
-
-        raw_phrase = name[len(word_prefix):].strip()
-        weight = float(coef[idx])
-
-        # For deceptive (class 1), positive coefficient pushes towards deceptive
-        # For genuine (class 0), negative coefficient pushes towards genuine
-        if predicted_class == 1:
-            contribution = weight * float(val)
-        else:
-            contribution = -weight * float(val)
-
-        if contribution > 0.0001:
-            word_contributions.append((raw_phrase, contribution))
+    if sparse.issparse(x_feat):
+        row = x_feat.tocsr()
+        for idx, val in zip(row.indices, row.data):
+            if val <= 0.0:
+                continue
+            raw_phrase = word_index_to_phrase.get(int(idx))
+            if not raw_phrase:
+                continue
+            weight = float(coef_arr[int(idx)])
+            contribution = weight * float(val) if predicted_class == 1 else -weight * float(val)
+            if contribution > 0.0001:
+                word_contributions.append((raw_phrase, contribution))
+    else:
+        x_vec = np.asarray(x_feat).ravel()
+        for idx, raw_phrase in word_index_to_phrase.items():
+            val = float(x_vec[idx])
+            if val <= 0.0:
+                continue
+            weight = float(coef_arr[idx])
+            contribution = weight * val if predicted_class == 1 else -weight * val
+            if contribution > 0.0001:
+                word_contributions.append((raw_phrase, contribution))
 
     if not word_contributions:
         return None
@@ -552,9 +598,8 @@ def _extract_style_reasons(
         return reasons
 
     # Compute raw stylometrics for the review
-    extractor = StylometricFeatures()
-    values = extractor._compute_single(text)
-    feature_names = extractor.feature_names_
+    values = _SHARED_STYLOMETRIC._compute_single(text)
+    feature_names = _SHARED_STYLOMETRIC.feature_names_
     val_map = dict(zip(feature_names, values))
 
     def get_z(name: str) -> float:
@@ -699,6 +744,8 @@ def explain_review(
     has_video: Optional[bool] = None,
     verified_purchase: Optional[bool] = None,
     precomputed_cls: Optional[dict[str, Any]] = None,
+    precomputed_x_row: Optional[Any] = None,
+    precomputed_context: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, Any]]:
     """Explain prediction for a review text by identifying language and style signals.
 
@@ -798,7 +845,19 @@ def explain_review(
     # 3. Extract language reasons
     try:
         named_steps = getattr(pipeline, "named_steps", None)
-        if isinstance(named_steps, dict) and named_steps.get("features") is not None:
+        if precomputed_context is not None:
+            attribution_supported = True
+            lang_reason = _extract_language_reason(
+                text=text,
+                pipeline=pipeline,
+                coef=precomputed_context["coef"],
+                predicted_class=predicted_class,
+                precomputed_x_row=precomputed_x_row,
+                precomputed_context=precomputed_context,
+            )
+            if lang_reason is not None:
+                reasons.append(lang_reason)
+        elif isinstance(named_steps, dict) and named_steps.get("features") is not None:
             coef, _ = get_linear_coefficients(pipeline, surrogate_model=surrogate_model)
             attribution_supported = True
             lang_reason = _extract_language_reason(
@@ -806,6 +865,7 @@ def explain_review(
                 pipeline=pipeline,
                 coef=coef,
                 predicted_class=predicted_class,
+                precomputed_x_row=precomputed_x_row,
             )
             if lang_reason is not None:
                 reasons.append(lang_reason)

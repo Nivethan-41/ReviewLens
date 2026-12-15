@@ -1,0 +1,234 @@
+{
+  "benchmark_timestamp": "2026-12-15T00:46:03.700941+00:00",
+  "model_version": "0.1.0",
+  "max_reviews_per_call": 200,
+  "repetitions_per_batch": 8,
+  "concurrency": 4,
+  "hardware": {
+    "os": "Windows-10-10.0.19045-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "python_version": "3.13.13",
+    "cpu_logical_cores": 8,
+    "total_ram_gb": 15.74
+  },
+  "cold_start": {
+    "model_load_ms": 133.22,
+    "first_analyze_1_ms": 349.59,
+    "first_analyze_50_ms": 1651.14,
+    "first_http_10_total_ms": 557.91,
+    "first_http_10_backend_ms": 299.1
+  },
+  "warm_backend_inference": [
+    {
+      "batch_size": 1,
+      "repetitions": 8,
+      "errors": 0,
+      "p50_ms": 38.86,
+      "p95_ms": 49.57,
+      "mean_ms": 40.71,
+      "min_ms": 36.27,
+      "max_ms": 52.35,
+      "throughput_reviews_per_sec": 24.56
+    },
+    {
+      "batch_size": 10,
+      "repetitions": 8,
+      "errors": 0,
+      "p50_ms": 298.98,
+      "p95_ms": 309.3,
+      "mean_ms": 298.48,
+      "min_ms": 286.92,
+      "max_ms": 311.16,
+      "throughput_reviews_per_sec": 33.5
+    },
+    {
+      "batch_size": 25,
+      "repetitions": 8,
+      "errors": 0,
+      "p50_ms": 733.67,
+      "p95_ms": 820.23,
+      "mean_ms": 753.15,
+      "min_ms": 719.35,
+      "max_ms": 834.48,
+      "throughput_reviews_per_sec": 33.19
+    },
+    {
+      "batch_size": 50,
+      "repetitions": 8,
+      "errors": 0,
+      "p50_ms": 1543.3,
+      "p95_ms": 1576.83,
+      "mean_ms": 1536.64,
+      "min_ms": 1455.87,
+      "max_ms": 1583.96,
+      "throughput_reviews_per_sec": 32.54
+    },
+    {
+      "batch_size": 200,
+      "repetitions": 8,
+      "errors": 0,
+      "p50_ms": 6069.06,
+      "p95_ms": 6332.61,
+      "mean_ms": 6098.14,
+      "min_ms": 5955.33,
+      "max_ms": 6418.02,
+      "throughput_reviews_per_sec": 32.8
+    }
+  ],
+  "warm_http_sequential": [
+    {
+      "batch_size": 1,
+      "repetitions": 8,
+      "errors": 0,
+      "client_total_p50_ms": 50.05,
+      "client_total_p95_ms": 73.63,
+      "backend_processing_p50_ms": 40.84,
+      "backend_processing_p95_ms": 45.69,
+      "network_serialization_overhead_p50_ms": 6.33,
+      "http_throughput_reviews_per_sec": 17.84
+    },
+    {
+      "batch_size": 10,
+      "repetitions": 8,
+      "errors": 0,
+      "client_total_p50_ms": 332.74,
+      "client_total_p95_ms": 364.14,
+      "backend_processing_p50_ms": 321.77,
+      "backend_processing_p95_ms": 351.92,
+      "network_serialization_overhead_p50_ms": 8.44,
+      "http_throughput_reviews_per_sec": 29.72
+    },
+    {
+      "batch_size": 25,
+      "repetitions": 8,
+      "errors": 0,
+      "client_total_p50_ms": 816.2,
+      "client_total_p95_ms": 915.94,
+      "backend_processing_p50_ms": 788.21,
+      "backend_processing_p95_ms": 886.82,
+      "network_serialization_overhead_p50_ms": 29.62,
+      "http_throughput_reviews_per_sec": 30.28
+    },
+    {
+      "batch_size": 50,
+      "repetitions": 8,
+      "errors": 0,
+      "client_total_p50_ms": 1664.63,
+      "client_total_p95_ms": 1914.22,
+      "backend_processing_p50_ms": 1644.56,
+      "backend_processing_p95_ms": 1897.92,
+      "network_serialization_overhead_p50_ms": 12.44,
+      "http_throughput_reviews_per_sec": 29.68
+    },
+    {
+      "batch_size": 200,
+      "repetitions": 8,
+      "errors": 0,
+      "client_total_p50_ms": 6792.0,
+      "client_total_p95_ms": 6908.59,
+      "backend_processing_p50_ms": 6749.79,
+      "backend_processing_p95_ms": 6863.6,
+      "network_serialization_overhead_p50_ms": 44.59,
+      "http_throughput_reviews_per_sec": 29.6
+    }
+  ],
+  "warm_http_concurrent": [
+    {
+      "batch_size": 50,
+      "concurrency": 4,
+      "total_requests": 16,
+      "errors": 0,
+      "client_p50_ms": 5423.15,
+      "client_p95_ms": 6729.1,
+      "backend_p50_ms": 5378.58,
+      "backend_p95_ms": 6655.84,
+      "wall_throughput_reviews_per_sec": 36.81
+    },
+    {
+      "batch_size": 200,
+      "concurrency": 4,
+      "total_requests": 16,
+      "errors": 0,
+      "client_p50_ms": 17081.75,
+      "client_p95_ms": 17586.53,
+      "backend_p50_ms": 16953.56,
+      "backend_p95_ms": 17458.89,
+      "wall_throughput_reviews_per_sec": 46.43
+    }
+  ],
+  "max_batch_profile_hotspots": [
+    {
+      "function": "predict.py:181:analyze",
+      "calls": 1,
+      "tottime_ms": 13.01,
+      "cumtime_ms": 10082.65
+    },
+    {
+      "function": "explain.py:694:explain_review",
+      "calls": 200,
+      "tottime_ms": 95.18,
+      "cumtime_ms": 8966.79
+    },
+    {
+      "function": "explain.py:451:_extract_language_reason",
+      "calls": 200,
+      "tottime_ms": 966.5,
+      "cumtime_ms": 8572.36
+    },
+    {
+      "function": "pipeline.py:1192:get_feature_names_out",
+      "calls": 400,
+      "tottime_ms": 29.22,
+      "cumtime_ms": 5148.31
+    },
+    {
+      "function": "pipeline.py:1739:get_feature_names_out",
+      "calls": 200,
+      "tottime_ms": 50.55,
+      "cumtime_ms": 5119.26
+    },
+    {
+      "function": "text.py:1469:get_feature_names_out",
+      "calls": 400,
+      "tottime_ms": 792.92,
+      "cumtime_ms": 2838.99
+    },
+    {
+      "function": "pipeline.py:1002:transform",
+      "calls": 402,
+      "tottime_ms": 13.36,
+      "cumtime_ms": 2736.49
+    },
+    {
+      "function": "_set_output.py:314:wrapped",
+      "calls": 804,
+      "tottime_ms": 7.87,
+      "cumtime_ms": 2556.47
+    },
+    {
+      "function": "pipeline.py:1942:transform",
+      "calls": 201,
+      "tottime_ms": 6.22,
+      "cumtime_ms": 2540.86
+    },
+    {
+      "function": "pipeline.py:1767:_add_prefix_for_feature_names_out",
+      "calls": 200,
+      "tottime_ms": 800.63,
+      "cumtime_ms": 2199.47
+    },
+    {
+      "function": "parallel.py:54:__call__",
+      "calls": 201,
+      "tottime_ms": 2.12,
+      "cumtime_ms": 1993.18
+    },
+    {
+      "function": "parallel.py:1969:__call__",
+      "calls": 201,
+      "tottime_ms": 4.97,
+      "cumtime_ms": 1989.87
+    }
+  ]
+}

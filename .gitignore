@@ -20,7 +20,7 @@ models/*.joblib
 # Node modules
 node_modules/
 
-# Jupyter
+# Jupyter & IDE caches
 .ipynb_checkpoints/
 
 # Distribution & builds
@@ -28,7 +28,24 @@ build/
 dist/
 *.egg-info/
 
+# Test coverage, logs & temp scratch files
+.coverage
+htmlcov/
+*.log
+*.tmp
+*.bak
+*.orig
+*.swp
+*~
+tmp/
+scratch/
+
 # OS files
 .DS_Store
 Thumbs.db
 
+# Vercel / local secrets / downloaded NLTK data
+.vercel/
+.env*
+!.env.example
+nltk_data/

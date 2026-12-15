@@ -17,6 +17,7 @@ class ReviewIn(BaseModel):
 
     id: Optional[str] = Field(
         default=None,
+        max_length=128,
         description="Optional client-assigned review identifier. If omitted, the server generates one.",
     )
     text: str = Field(
@@ -33,6 +34,7 @@ class ReviewIn(BaseModel):
     )
     date: Optional[str] = Field(
         default=None,
+        max_length=64,
         description="Optional ISO 8601 date string when review was posted (e.g. '2026-10-01').",
     )
     has_images: Optional[bool] = Field(
@@ -99,6 +101,7 @@ class AnalyzeRequest(BaseModel):
 
     page_url: Optional[str] = Field(
         default=None,
+        max_length=2048,
         description="Optional URL of the product page being analyzed.",
     )
     reviews: List[ReviewIn] = Field(
@@ -114,8 +117,30 @@ class AnalyzeRequest(BaseModel):
     available_total: Optional[int] = Field(
         default=None,
         ge=0,
+        le=10_000_000,
         description="Optional total number of reviews advertised on the product page, if known.",
     )
+
+    @field_validator("seller_info")
+    @classmethod
+    def validate_seller_info_bounds(cls, v: Any) -> Any:
+        """Bound seller_info size/type to prevent arbitrary oversized metadata payloads."""
+        if v is None or isinstance(v, (int, float)):
+            return v
+        if isinstance(v, str):
+            if len(v) > 512:
+                raise ValueError("seller_info string exceeds maximum length of 512 characters.")
+            return v
+        if isinstance(v, dict):
+            if len(v) > 20:
+                raise ValueError("seller_info dictionary cannot exceed 20 keys.")
+            for k, val in v.items():
+                if not isinstance(k, str) or len(k) > 64:
+                    raise ValueError("seller_info keys must be strings <= 64 characters.")
+                if isinstance(val, str) and len(val) > 512:
+                    raise ValueError("seller_info string values cannot exceed 512 characters.")
+            return v
+        raise ValueError("seller_info must be a number, string, object, or null.")
 
 
 class ReasonOut(BaseModel):
@@ -312,9 +337,21 @@ class HealthResponse(BaseModel):
 
     status: str = Field(
         default="ok",
-        description="Service health status indicator.",
+        description="Service health status indicator ('ok' when model is loaded, 'degraded' otherwise).",
     )
     model_version: str = Field(
         ...,
         description="Currently loaded model version string.",
+    )
+    model_loaded: bool = Field(
+        default=True,
+        description="Whether the ML pipeline artifact is loaded in memory.",
+    )
+    environment: str = Field(
+        default="development",
+        description="Active backend environment mode ('development' or 'production').",
+    )
+    model_artifact_bytes: Optional[int] = Field(
+        default=None,
+        description="Size in bytes of the loaded model artifact file on disk, if available.",
     )

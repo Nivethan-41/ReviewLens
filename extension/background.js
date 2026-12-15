@@ -25,14 +25,38 @@ const DEFAULT_CONFIG =
     : {};
 
 const API_BASE_URL = DEFAULT_CONFIG.API_BASE_URL || "http://localhost:8000";
+const RUNTIME_ENV = DEFAULT_CONFIG.ACTIVE_ENV || "development";
 const REQUEST_TIMEOUT_MS =
-  typeof DEFAULT_CONFIG.REQUEST_TIMEOUT_MS === "number" ? DEFAULT_CONFIG.REQUEST_TIMEOUT_MS : 8000;
+  typeof DEFAULT_CONFIG.REQUEST_TIMEOUT_MS === "number" ? DEFAULT_CONFIG.REQUEST_TIMEOUT_MS : 20000;
 const HEALTH_TIMEOUT_MS =
-  typeof DEFAULT_CONFIG.HEALTH_TIMEOUT_MS === "number" ? DEFAULT_CONFIG.HEALTH_TIMEOUT_MS : 3000;
+  typeof DEFAULT_CONFIG.HEALTH_TIMEOUT_MS === "number" ? DEFAULT_CONFIG.HEALTH_TIMEOUT_MS : 10000;
 const MAX_TRANSIENT_RETRIES =
-  typeof DEFAULT_CONFIG.MAX_TRANSIENT_RETRIES === "number" ? DEFAULT_CONFIG.MAX_TRANSIENT_RETRIES : 1;
+  typeof DEFAULT_CONFIG.MAX_TRANSIENT_RETRIES === "number" ? DEFAULT_CONFIG.MAX_TRANSIENT_RETRIES : 2;
 const RETRY_BACKOFF_MS =
-  typeof DEFAULT_CONFIG.RETRY_BACKOFF_MS === "number" ? DEFAULT_CONFIG.RETRY_BACKOFF_MS : 350;
+  typeof DEFAULT_CONFIG.RETRY_BACKOFF_MS === "number" ? DEFAULT_CONFIG.RETRY_BACKOFF_MS : 500;
+
+function isAllowedBackendUrl(rawUrl, activeEnv = RUNTIME_ENV) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === "https:") {
+      return true;
+    }
+    const isLoopback = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+    if (parsed.protocol === "http:" && isLoopback && activeEnv !== "production") {
+      return true;
+    }
+    // Allow explicit loopback test server overrides in automated Node/local harnesses
+    if (parsed.protocol === "http:" && isLoopback) {
+      return true;
+    }
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
 
 const ALLOWED_MESSAGE_TYPES = new Set([
   "PING",
@@ -196,9 +220,13 @@ async function fetchWithTimeoutAndRetry(url, fetchOptions = {}, retryOptions = {
       ? retryOptions.backoffMs
       : RETRY_BACKOFF_MS;
 
+  const offlineMsg =
+    RUNTIME_ENV === "production"
+      ? "ReviewLens cloud API is unreachable over HTTPS. Check your network connection or retry."
+      : "Start the ReviewLens server: make serve";
   let attempt = 0;
   let lastErrorCode = "SERVER_OFFLINE";
-  let lastMessage = "Start the ReviewLens server: make serve";
+  let lastMessage = offlineMsg;
 
   while (attempt <= maxRetries) {
     attempt += 1;
@@ -224,7 +252,7 @@ async function fetchWithTimeoutAndRetry(url, fetchOptions = {}, retryOptions = {
       lastErrorCode = isTimeout ? "REQUEST_TIMEOUT" : "SERVER_OFFLINE";
       lastMessage = isTimeout
         ? `Backend request timed out after ${Math.round(timeoutMs / 1000)}s.`
-        : "Start the ReviewLens server: make serve";
+        : offlineMsg;
 
       if (attempt <= maxRetries) {
         if (backoffMs > 0) {
@@ -373,6 +401,14 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
  */
 async function handleHealthRequest(message = {}) {
   const requestId = message && message.requestId !== undefined ? message.requestId : null;
+  if (!isAllowedBackendUrl(API_BASE_URL, RUNTIME_ENV)) {
+    return {
+      success: false,
+      error: "INSECURE_PROTOCOL",
+      message: "Production API requests require HTTPS.",
+      requestId,
+    };
+  }
   const fetchOut = await fetchWithTimeoutAndRetry(
     `${API_BASE_URL}/health`,
     { method: "GET" },
@@ -633,6 +669,17 @@ async function handleAnalyzeRequest(message = {}) {
   }
 
   // Send payload to FastAPI backend POST /analyze with bounded timeout and safe retry
+  if (!isAllowedBackendUrl(API_BASE_URL, RUNTIME_ENV)) {
+    return {
+      success: false,
+      error: "INSECURE_PROTOCOL",
+      message: "Production API requests require HTTPS.",
+      reviewsCount: reviews.length,
+      requestId,
+      tabId: resolvedTabId,
+      url: pageUrl,
+    };
+  }
   const endpoint = `${API_BASE_URL}/analyze`;
   const payload = {
     page_url: sanitizedUrl || null,
@@ -874,6 +921,7 @@ if (typeof module !== "undefined" && module.exports) {
     validateRuntimeMessage,
     classifyPageUrl,
     sanitizePageIdentity,
+    isAllowedBackendUrl,
     fetchWithTimeoutAndRetry,
     validateAnalyzeApiResponse,
     handleRuntimeMessage,

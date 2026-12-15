@@ -4,8 +4,9 @@ Defines project-wide constants, filesystem paths, random seeds,
 model hyperparameters, and helper utilities.
 """
 
+import os
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import nltk
 
 # Project Root and Directory Paths
@@ -20,7 +21,8 @@ VAL_DATA_PATH: Path = PROCESSED_DATA_DIR / "val.csv"
 TEST_DATA_PATH: Path = PROCESSED_DATA_DIR / "test.csv"
 
 MODELS_DIR: Path = PROJECT_ROOT / "models"
-MODEL_PATH: Path = MODELS_DIR / "model.joblib"
+_ENV_MODEL_PATH: str = os.getenv("REVIEWLENS_MODEL_PATH", "").strip()
+MODEL_PATH: Path = Path(_ENV_MODEL_PATH) if _ENV_MODEL_PATH else (MODELS_DIR / "model.joblib")
 FEATURES_PATH: Path = MODELS_DIR / "features.joblib"
 METRICS_PATH: Path = MODELS_DIR / "metrics.json"
 REPORTS_DIR: Path = MODELS_DIR / "reports"
@@ -29,6 +31,8 @@ ROC_CURVE_PATH: Path = REPORTS_DIR / "roc_curve.png"
 CALIBRATION_CURVE_PATH: Path = REPORTS_DIR / "calibration_curve.png"
 EVALUATION_REPORT_PATH: Path = REPORTS_DIR / "test_metrics.json"
 EVALUATION_MARKDOWN_PATH: Path = REPORTS_DIR / "evaluation_report.md"
+CROSS_PLATFORM_JSON_PATH: Path = REPORTS_DIR / "cross_platform_report.json"
+CROSS_PLATFORM_MD_PATH: Path = REPORTS_DIR / "cross_platform_report.md"
 
 NOTEBOOKS_DIR: Path = PROJECT_ROOT / "notebooks"
 
@@ -114,16 +118,64 @@ PRODUCT_SCORE_WEIGHTS: dict[str, float] = {
     "review_bursts": 0.08,
 }
 
-# API and CORS Configuration
-API_HOST: str = "127.0.0.1"
-API_PORT: int = 8000
-CORS_ALLOWED_ORIGINS: List[str] = [
+# Environment, API, CORS, Request Bounds, and Rate Limiting Configuration
+_RAW_REVIEWLENS_ENV: str = os.getenv("REVIEWLENS_ENV", "").strip().lower()
+if not _RAW_REVIEWLENS_ENV and os.getenv("VERCEL_ENV", "").strip().lower() == "production":
+    _RAW_REVIEWLENS_ENV = "production"
+APP_ENV: str = _RAW_REVIEWLENS_ENV or "development"
+IS_PRODUCTION: bool = APP_ENV == "production"
+IS_VERCEL: bool = os.getenv("VERCEL", "").strip() == "1"
+
+API_HOST: str = os.getenv("REVIEWLENS_API_HOST", "0.0.0.0" if IS_PRODUCTION else "127.0.0.1")
+API_PORT: int = int(os.getenv("PORT", os.getenv("REVIEWLENS_API_PORT", "8000")))
+
+_DEFAULT_DEV_CORS_ORIGINS: List[str] = [
     "http://localhost",
     "http://localhost:8000",
     "http://127.0.0.1",
     "http://127.0.0.1:8000",
 ]
-CORS_ALLOWED_ORIGIN_REGEX: str = r"^chrome-extension://.*"
+
+
+def resolve_cors_allowed_origins(
+    app_env: str = APP_ENV,
+    env_cors_raw: Optional[str] = None,
+) -> List[str]:
+    """Return allowed explicit CORS origins, omitting localhost defaults in production."""
+    raw = env_cors_raw if env_cors_raw is not None else os.getenv("REVIEWLENS_CORS_ORIGINS", "")
+    cleaned = raw.strip()
+    if cleaned:
+        return [o.strip() for o in cleaned.split(",") if o.strip()]
+    if app_env.strip().lower() == "production":
+        return []
+    return list(_DEFAULT_DEV_CORS_ORIGINS)
+
+
+CORS_ALLOWED_ORIGINS: List[str] = resolve_cors_allowed_origins(APP_ENV)
+CORS_ALLOWED_ORIGIN_REGEX: str = os.getenv(
+    "REVIEWLENS_CORS_ORIGIN_REGEX",
+    r"^chrome-extension://[a-z]{32}$",
+)
+MAX_REQUEST_BODY_BYTES: int = int(os.getenv("REVIEWLENS_MAX_REQUEST_BODY_BYTES", str(1_500_000)))
+RATE_LIMIT_MAX_REQUESTS: int = int(os.getenv("REVIEWLENS_RATE_LIMIT_MAX_REQUESTS", "120"))
+RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("REVIEWLENS_RATE_LIMIT_WINDOW_SECONDS", "60"))
+
+
+def get_runtime_settings() -> Dict[str, Any]:
+    """Return active non-secret runtime settings for diagnostics and dev/prod verification."""
+    return {
+        "environment": APP_ENV,
+        "is_production": IS_PRODUCTION,
+        "api_host": API_HOST,
+        "api_port": API_PORT,
+        "model_path": str(MODEL_PATH),
+        "model_version": MODEL_VERSION,
+        "cors_allowed_origins": list(CORS_ALLOWED_ORIGINS),
+        "cors_allowed_origin_regex": CORS_ALLOWED_ORIGIN_REGEX,
+        "rate_limit_max_requests": RATE_LIMIT_MAX_REQUESTS,
+        "rate_limit_window_seconds": RATE_LIMIT_WINDOW_SECONDS,
+        "max_request_body_bytes": MAX_REQUEST_BODY_BYTES,
+    }
 
 # Required NLTK resources
 NLTK_PACKAGES: List[str] = ["stopwords", "punkt", "punkt_tab", "wordnet"]

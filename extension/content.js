@@ -1373,8 +1373,6 @@ function extractReviews() {
   const finalReviews = deduplicateAndFormat(rawReviews);
   const sellerInfo = extractSellerInfo();
 
-  console.log(`[ReviewLens] Extracted ${finalReviews.length} reviews. Seller info:`, sellerInfo);
-
   return {
     reviews: finalReviews,
     seller_info: sellerInfo,

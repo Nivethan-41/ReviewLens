@@ -1,0 +1,48 @@
+# Non-runtime directories and files excluded from Vercel upload
+.git/
+.pytest_cache/
+.vercel/
+.vscode/
+venv/
+.venv/
+env/
+ENV/
+__pycache__/
+*/__pycache__/
+*/*/__pycache__/
+*.py[cod]
+
+# Datasets, notebooks, docs, tests, scripts, browser extension, Docker/Render files
+data/
+docs/
+extension/
+notebooks/
+scripts/
+tests/
+Dockerfile
+Makefile
+render.yaml
+requirements.txt
+requirements-prod.txt
+pytest.ini
+*.md
+*.pdf
+.env*
+.gitignore
+
+# Training / evaluation / data prep modules (not used during /analyze inference)
+ml/train.py
+ml/evaluate.py
+ml/data.py
+ml/cross_platform.py
+
+# Exclude reports and metrics inside models/, but explicitly KEEP model.joblib & features.joblib
+models/reports/
+models/metrics.json
+models/.gitkeep
+!models/model.joblib
+!models/features.joblib
+
+# Explicitly KEEP bundled stopwords & wordnet corpora (overrides .gitignore nltk_data/)
+!nltk_data/
+!nltk_data/**

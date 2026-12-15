@@ -9,9 +9,14 @@
     "storage"
   ],
   "host_permissions": [
-    "http://localhost:8000/*",
-    "https://*/*"
+    "https://reviewlens-api.vercel.app/*",
+    "https://*.amazon.in/*",
+    "https://*.flipkart.com/*",
+    "https://*.meesho.com/*"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'self';"
+  },
   "background": {
     "service_worker": "background.js"
   },

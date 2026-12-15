@@ -58,10 +58,19 @@ def test_manifest_structure_and_permissions(manifest_data: Dict[str, Any]) -> No
     assert "scripting" in permissions
     assert "storage" in permissions
 
-    # Required host permissions
+    # Required least-privilege host permissions (production HTTPS backend + supported sites; no wildcard https://*/*)
     host_permissions = manifest_data.get("host_permissions", [])
-    assert "http://localhost:8000/*" in host_permissions
-    assert "https://*/*" in host_permissions
+    assert "https://reviewlens-api.vercel.app/*" in host_permissions
+    assert "https://*.amazon.in/*" in host_permissions
+    assert "https://*.flipkart.com/*" in host_permissions
+    assert "https://*.meesho.com/*" in host_permissions
+    assert "https://*/*" not in host_permissions
+    assert all(h.startswith("https://") for h in host_permissions)
+
+    # Explicit Manifest V3 CSP
+    csp = manifest_data.get("content_security_policy", {}).get("extension_pages", "")
+    assert "script-src 'self'" in csp
+    assert "object-src 'none'" in csp
 
     # Service worker background configuration
     background = manifest_data.get("background", {})

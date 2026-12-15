@@ -11,12 +11,12 @@ from __future__ import annotations
 import collections
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 import joblib
 import nltk
 import numpy as np
-import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import FeatureUnion, Pipeline
@@ -282,18 +282,25 @@ class TextSelector(BaseEstimator, TransformerMixin):
 
 def _to_text_list(X: Any, key: str = "text") -> list[str]:
     """Helper to safely extract a list of strings from various input types."""
-    if isinstance(X, pd.DataFrame):
-        if key in X.columns:
-            return X[key].fillna("").astype(str).tolist()
-        return X.iloc[:, 0].fillna("").astype(str).tolist()
-    if isinstance(X, pd.Series):
-        return X.fillna("").astype(str).tolist()
+    if isinstance(X, (list, tuple)):
+        return [str(v) if v is not None else "" for v in X]
     if isinstance(X, np.ndarray):
         if X.ndim == 2:
             return [str(v) if v is not None else "" for v in X[:, 0]]
         return [str(v) if v is not None else "" for v in X]
-    if isinstance(X, (list, tuple)):
-        return [str(v) if v is not None else "" for v in X]
+    pd_mod = sys.modules.get("pandas")
+    if pd_mod is not None:
+        if isinstance(X, pd_mod.DataFrame):
+            if key in X.columns:
+                return X[key].fillna("").astype(str).tolist()
+            return X.iloc[:, 0].fillna("").astype(str).tolist()
+        if isinstance(X, pd_mod.Series):
+            return X.fillna("").astype(str).tolist()
+    if hasattr(X, "columns") and hasattr(X, "iloc"):
+        col = X[key] if key in X.columns else X.iloc[:, 0]
+        return col.fillna("").astype(str).tolist()
+    if hasattr(X, "fillna") and hasattr(X, "tolist"):
+        return X.fillna("").astype(str).tolist()
     return [str(X)]
 
 

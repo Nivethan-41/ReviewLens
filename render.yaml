@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: reviewlens-api
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /ready
+    envVars:
+      - key: REVIEWLENS_ENV
+        value: production
+      - key: REVIEWLENS_CORS_ORIGINS
+        value: ""
+      - key: REVIEWLENS_CORS_ORIGIN_REGEX
+        value: "^chrome-extension://[a-z]{32}$"
+      - key: REVIEWLENS_RATE_LIMIT_MAX_REQUESTS
+        value: "120"
+      - key: REVIEWLENS_RATE_LIMIT_WINDOW_SECONDS
+        value: "60"

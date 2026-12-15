@@ -88,12 +88,39 @@ function getClassificationIndicator(rawLabel) {
   return CLASSIFICATION_PRESENTATION[canonicalKey] || CLASSIFICATION_PRESENTATION.uncertain;
 }
 
+const ENVIRONMENTS = {
+  development: {
+    API_BASE_URL: "http://localhost:8000",
+  },
+  production: {
+    API_BASE_URL: "https://reviewlens-api.vercel.app",
+  },
+};
+
+const ACTIVE_ENV = "production";
+
+function getApiBaseUrl(envName = ACTIVE_ENV) {
+  const selected = ENVIRONMENTS[envName] || ENVIRONMENTS.development;
+  const url = selected.API_BASE_URL;
+  if (envName === "production" && !url.startsWith("https://")) {
+    throw new Error("Production API_BASE_URL must use HTTPS.");
+  }
+  return url;
+}
+
+const ACTIVE_API_BASE_URL = getApiBaseUrl(ACTIVE_ENV);
+
 const CONFIG = {
+  // Active runtime environment ('development' or 'production')
+  ACTIVE_ENV,
+  ENVIRONMENTS,
+  getApiBaseUrl,
+
   // Base URL of the ReviewLens FastAPI backend
-  API_BASE_URL: "http://localhost:8000",
+  API_BASE_URL: ACTIVE_API_BASE_URL,
 
   // Analysis endpoint path
-  ANALYZE_ENDPOINT: "http://localhost:8000/analyze",
+  ANALYZE_ENDPOINT: `${ACTIVE_API_BASE_URL}/analyze`,
 
   // Maximum number of reviews to extract and submit in one batch
   MAX_REVIEWS: 100,
@@ -101,11 +128,11 @@ const CONFIG = {
   // Cache staleness TTL (30 minutes)
   CACHE_TTL_MS: 30 * 60 * 1000,
 
-  // Bounded request timeout and safe transient retry settings (W5.8)
-  REQUEST_TIMEOUT_MS: 8000,
-  HEALTH_TIMEOUT_MS: 3000,
-  MAX_TRANSIENT_RETRIES: 1,
-  RETRY_BACKOFF_MS: 350,
+  // Bounded request timeout and safe transient retry settings (tuned for Vercel serverless cold starts)
+  REQUEST_TIMEOUT_MS: 20000,
+  HEALTH_TIMEOUT_MS: 10000,
+  MAX_TRANSIENT_RETRIES: 2,
+  RETRY_BACKOFF_MS: 500,
   SW_WAKEUP_RETRY_DELAY_MS: 200,
 
   // Shared classification presentation mapping (W5.5)
